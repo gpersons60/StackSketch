@@ -64,7 +64,7 @@ function App() {
     <>
       <header>
         <b>
-          <i>W</i>WorkSocket
+          <i>S</i>StackSketch
         </b>
         <span className="room">Room / {room}</span>
         <div className="right">

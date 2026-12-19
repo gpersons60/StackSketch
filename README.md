@@ -1,10 +1,10 @@
-# WorkSocket
+# StackSketch
 
 A collaborative architecture whiteboard. This first milestone synchronises one draggable Server component across browser tabs.
 
 ## Run locally
 
-Use Node.js 24 and npm. From the extracted worksocket directory run these commands.
+Use Node.js 24 and npm. From the extracted stacksketch directory run these commands.
 
 ```sh
 npm ci
