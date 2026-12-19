@@ -1,0 +1,44 @@
+import { chromium } from "playwright-core"
+import assert from "node:assert/strict"
+const browser = await chromium.launch({ executablePath: process.env.CHROME_PATH || "/usr/bin/chromium", args: ["--no-sandbox"] })
+try {
+  const room = crypto.randomUUID()
+  async function open(id) {
+    const page = await browser.newPage()
+    page.setDefaultTimeout(5000)
+    page.on("pageerror", console.error)
+    await page.goto("http://127.0.0.1:5173/#" + id)
+    await page.waitForSelector(".on", { timeout: 8000 })
+    return page
+  }
+  const a = await open(room),
+    b = await open(room),
+    c = await open(room + "c")
+  await a.getByText("2 online").waitFor()
+  assert.equal(await c.locator(".on").innerText(), "1 online")
+  const pos = async (p) => (await p.locator(".box").boundingBox()).x
+  const x = await pos(a)
+  async function drag(p, dx) {
+    const box = await p.locator(".box").boundingBox()
+    await p.mouse.move(box.x + 50, box.y + 40)
+    await p.mouse.down()
+    await p.mouse.move(box.x + 50 + dx, box.y + 40, { steps: 8 })
+  }
+  await drag(a, 100)
+  await b.waitForSelector("aside")
+  await a.mouse.up()
+  await b.waitForSelector("aside", { state: "hidden" })
+  assert.equal(await pos(b), x + 100)
+  assert.equal(await pos(c), x)
+  await drag(b, -70)
+  await a.waitForSelector("aside")
+  await b.close()
+  await a.waitForSelector("aside", { state: "hidden" })
+  assert.equal(await pos(a), x + 100)
+  await a.reload()
+  await a.waitForSelector(".on")
+  assert.equal(await pos(a), x + 100)
+  console.log("Three-tab checks passed")
+} finally {
+  await browser.close()
+}

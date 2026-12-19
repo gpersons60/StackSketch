@@ -1,0 +1,29 @@
+{
+  "name": "worksocket",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "node --import tsx server.ts",
+    "check": "tsc --noEmit",
+    "test": "node --import tsx --test tests/rooms.test.ts",
+    "build": "npm run check && vite build",
+    "browser": "node tests/browser.mjs"
+  },
+  "dependencies": {
+    "@xyflow/react": "^12.12.1",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "ws": "^8.23.4"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.5",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "@types/ws": "^8.18.2",
+    "playwright-core": "^1.66.1",
+    "prettier": "^3.10.3",
+    "tsx": "^4.23.16",
+    "typescript": "^5.9.3",
+    "vite": "^7.3.8"
+  }
+}

@@ -1,0 +1,174 @@
+* {
+  box-sizing: border-box;
+}
+body {
+  font:
+    14px Arial,
+    sans-serif;
+  color: #172d2c;
+}
+header,
+b,
+.right,
+.box {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+header {
+  height: 68px;
+  background: #142b2b;
+  color: white;
+  padding: 0 24px;
+  gap: 32px;
+}
+b {
+  font-size: 19px;
+  letter-spacing: -0.7px;
+}
+i,
+button {
+  background: #c0f68e;
+  color: #142b2b;
+  border-radius: 9px;
+  padding: 9px 11px;
+  font-weight: 800;
+}
+button {
+  border: none;
+  cursor: pointer;
+  padding: 12px 17px;
+}
+.right {
+  margin-left: auto;
+  font-size: 13px;
+}
+.on:before {
+  content: "●";
+  color: #bef787;
+  margin-right: 7px;
+}
+.room,
+small,
+footer {
+  font: 12px monospace;
+  color: #b7c7c4;
+}
+.room {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 35vw;
+}
+main {
+  height: calc(100dvh - 68px);
+  position: relative;
+  background: #f6f8f5;
+}
+section,
+footer {
+  position: absolute;
+  pointer-events: none;
+  left: 28px;
+  top: 30px;
+}
+small {
+  color: #47746b;
+  font-size: 11px;
+  letter-spacing: 1px;
+}
+h1 {
+  font-size: 23px;
+  letter-spacing: -1px;
+  margin: 8px 0;
+}
+p {
+  margin: 0 0 13px;
+  color: #526564;
+}
+.people {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.people span {
+  font-size: 12px;
+  padding: 5px 8px;
+  border-radius: 5px;
+  background: #dfebe6;
+}
+.box {
+  background: white;
+  border: 1.5px solid #14765e;
+  border-radius: 15px;
+  box-shadow: 0 6px 16px #10393418;
+  width: 226px;
+  height: 88px;
+  padding: 18px;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+.box:active {
+  cursor: grabbing;
+}
+.box svg {
+  color: #12684e;
+  background: #e2f6e9;
+  border-radius: 10px;
+  padding: 4px;
+}
+.grip {
+  margin-left: auto;
+  font-size: 21px;
+  color: #91a29d;
+}
+strong {
+  display: block;
+  font-size: 20px;
+  margin-top: 4px;
+}
+aside {
+  position: absolute;
+  top: 100%;
+  margin-top: 7px;
+  background: #16463c;
+  color: white;
+  padding: 4px 10px;
+  border-radius: 6px;
+}
+footer {
+  top: auto;
+  bottom: 26px;
+  left: 50%;
+  transform: translateX(-50%);
+  color: #526564;
+  text-align: center;
+  font-size: 11px;
+}
+@media (max-width: 650px) {
+  .room {
+    display: none;
+  }
+  header {
+    gap: 5px;
+    padding: 0 10px;
+  }
+  b,
+  .right {
+    gap: 6px;
+  }
+  b {
+    font-size: 16px;
+  }
+  button {
+    padding: 10px;
+  }
+  section {
+    left: 16px;
+    top: 18px;
+  }
+}
+.box {
+  pointer-events: auto;
+}
