@@ -1,6 +1,7 @@
-import { chromium } from "playwright-core"
+import { chromium, firefox, webkit } from "playwright-core"
 import assert from "node:assert/strict"
-const browser = await chromium.launch({ executablePath: process.env.CHROME_PATH || "/usr/bin/chromium", args: ["--no-sandbox"] })
+const engine = process.env.ENGINE || "chromium"
+const browser = await { chromium, firefox, webkit }[engine].launch(engine === "chromium" ? { executablePath: process.env.CHROME_PATH || "/usr/bin/chromium" } : {})
 try {
   const room = crypto.randomUUID()
   async function open(id) {
@@ -17,19 +18,34 @@ try {
   await a.getByText("2 online").waitFor()
   assert.equal(await c.locator(".on").innerText(), "1 online")
   const pos = async (p) => (await p.locator(".box").boundingBox()).x
+  const original = await pos(c)
+  for (const page of [a, b]) {
+    await page.setViewportSize({ width: 640, height: 760 })
+    await page.waitForFunction(() => {
+      const box = document.querySelector(".box").getBoundingClientRect()
+      return Math.abs(box.x + box.width / 2 - innerWidth / 2) < 1
+    })
+  }
   const x = await pos(a)
   async function drag(p, dx) {
     const box = await p.locator(".box").boundingBox()
     await p.mouse.move(box.x + 50, box.y + 40)
     await p.mouse.down()
+    await p.locator("aside").waitFor({ state: "visible" })
     await p.mouse.move(box.x + 50 + dx, box.y + 40, { steps: 8 })
   }
   await drag(a, 100)
   await b.waitForSelector("aside")
+  for (const page of [a, b]) {
+    await page.waitForFunction((target) => {
+      const box = document.querySelector(".box").getBoundingClientRect()
+      return getComputedStyle(document.querySelector(".box")).visibility === "visible" && box.x === target && box.right <= innerWidth && box.left >= 0
+    }, x + 100)
+  }
   await a.mouse.up()
   await b.waitForSelector("aside", { state: "hidden" })
   assert.equal(await pos(b), x + 100)
-  assert.equal(await pos(c), x)
+  assert.equal(await pos(c), original)
   await drag(b, -70)
   await a.waitForSelector("aside")
   await b.close()

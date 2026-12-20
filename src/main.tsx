@@ -1,5 +1,5 @@
 import { createRoot } from "react-dom/client"
-import { useState, useRef, type PointerEvent } from "react"
+import { useState, useRef, useLayoutEffect, type PointerEvent } from "react"
 import { ReactFlow, Background, Controls, useReactFlow } from "@xyflow/react"
 import "@xyflow/react/dist/style.css"
 import "./style.css"
@@ -10,6 +10,27 @@ history.replaceState(null, "", "#" + room)
 window.onhashchange = () => location.reload()
 const root = createRoot(document.getElementById("root")!)
 const session = new Session(room, "Guest " + Math.floor(100 + Math.random() * 900), render)
+function CanvasCamera() {
+  const flow = useReactFlow()
+  useLayoutEffect(() => {
+    const canvas = document.querySelector("main")!
+    let width = canvas.clientWidth
+    let height = canvas.clientHeight
+    const observer = new ResizeObserver(() => {
+      const nextWidth = canvas.clientWidth
+      const nextHeight = canvas.clientHeight
+      if (!nextWidth || !nextHeight || (width === nextWidth && height === nextHeight)) return
+      const { x, y, zoom } = flow.getViewport()
+      void flow.setViewport({ x: x + (nextWidth - width) / 2, y: y + (nextHeight - height) / 2, zoom })
+      width = nextWidth
+      height = nextHeight
+    })
+    observer.observe(canvas)
+    return () => observer.disconnect()
+  }, [flow])
+  return null
+}
+
 function ServerBox() {
   const flow = useReactFlow()
   const offset = useRef<{ x: number; y: number; id: number } | null>(null)
@@ -86,7 +107,7 @@ function App() {
       </header>
       <main>
         <ReactFlow
-          nodes={[{ id: "server", type: "server", position, data: { owner: s.active?.owner }, draggable: false }]}
+          nodes={[{ id: "server", type: "server", initialWidth: 226, initialHeight: 88, position, data: { owner: s.active?.owner }, draggable: false }]}
           nodeTypes={nodeTypes}
           nodesConnectable={false}
           elementsSelectable={false}
@@ -94,6 +115,7 @@ function App() {
           minZoom={0.3}
           maxZoom={2}
         >
+          <CanvasCamera />
           <Background gap={22} size={1.3} color="#c3ccc9" />
           <Controls showInteractive={false} />
         </ReactFlow>
