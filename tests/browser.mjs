@@ -54,6 +54,17 @@ try {
   await a.reload()
   await a.waitForSelector(".on")
   assert.equal(await pos(a), x + 100)
+  const peer = await open(room)
+  for (const kind of ["Database", "Client", "Queue"]) {
+    await a.getByRole("button", { name: "+ " + kind }).click()
+    await peer.getByText(kind, { exact: true }).waitFor()
+  }
+  assert.equal(await c.locator(".box").count(), 1)
+  await peer.getByRole("button", { name: "Delete Database" }).click()
+  await a.getByText("Database", { exact: true }).waitFor({ state: "detached" })
+  await a.reload()
+  await a.locator(".box").nth(2).waitFor()
+  assert.equal(await a.locator(".box").count(), 3)
   console.log("Three-tab checks passed")
 } finally {
   await browser.close()

@@ -1,12 +1,11 @@
-import type { Point, Request, Update, Member, Drag } from "./protocol.ts"
+import type { Point, Request, Update, Member, Component } from "./protocol.ts"
 export class Session {
   socket?: WebSocket
   people: Member[] = []
   self = ""
   online = false
-  active?: Drag
-  position: Point = { x: 0, y: 0 }
-  pending?: { position: Point; ended: boolean }
+  components = new Map<string, Component>()
+  pending?: { node: string; position: Point; ended: boolean }
   constructor(
     public room: string,
     public name: string,
@@ -22,7 +21,7 @@ export class Session {
       this.online = false
       this.people = []
       this.pending = undefined
-      this.active = undefined
+      for (const c of this.components.values()) c.active = undefined
       this.render()
       setTimeout(() => this.connect(), 1000)
     }
@@ -36,44 +35,58 @@ export class Session {
         this.online = true
         this.self = m.self
         this.people = m.people
-        this.active = m.active
-        this.position = m.position
+        this.components = new Map(m.components.map((c) => [c.id, c]))
         break
       case "room.people":
         this.people = m.people
         break
-      case "drag.granted":
-      case "drag.denied":
-        this.active = m.active
-        if (m.active.owner !== this.self) this.pending = undefined
-        else this.flush()
+      case "component.created":
+        this.components.set(m.component.id, m.component)
         break
-      case "drag.preview":
-        if (this.active?.id === m.id) this.active.position = m.position
+      case "component.deleted":
+        this.components.delete(m.node)
+        if (this.pending?.node === m.node) this.pending = undefined
         break
-      case "drag.committed":
-      case "drag.cancelled":
-        if (this.active?.id !== m.id) return
-        this.position = m.position
-        this.pending = undefined
-        this.active = undefined
+      case "component.busy":
+        return
+      default: {
+        const c = this.components.get(m.node)
+        if (!c) return
+        if ("active" in m) {
+          c.active = m.active
+          if (this.pending?.node === m.node) {
+            if (m.active.owner !== this.self) this.pending = undefined
+            else this.flush()
+          }
+        } else if (c.active?.id === m.id) {
+          if (m.type === "drag.preview") c.active.position = m.position
+          else {
+            c.position = m.position
+            c.active = undefined
+            if (this.pending?.node === m.node) this.pending = undefined
+          }
+        }
+      }
     }
     this.render()
   }
-  start() {
-    if (!this.online || this.pending || this.active) return false
-    this.pending = { position: this.position, ended: false }
-    this.send({ type: "drag.start", node: "server" })
+  start(node: string) {
+    const c = this.components.get(node)
+    if (!this.online || this.pending || !c || c.active) return false
+    this.pending = { node, position: c.position, ended: false }
+    this.send({ type: "drag.start", node })
     return true
   }
-  move(position: Point, ended: boolean) {
-    if (!this.pending || this.pending.ended) return
-    this.pending = { position, ended }
+  move(node: string, position: Point, ended: boolean) {
+    if (this.pending?.node !== node || this.pending.ended) return
+    this.pending = { node, position, ended }
     this.flush()
     this.render()
   }
   flush() {
-    if (this.pending && this.active?.owner === this.self)
-      this.send({ type: this.pending.ended ? "drag.end" : "drag.preview", position: this.pending.position, id: this.active.id })
+    if (!this.pending) return
+    const { node, ended, position } = this.pending
+    const active = this.components.get(node)?.active
+    if (active?.owner === this.self) this.send({ type: ended ? "drag.end" : "drag.preview", node, position, id: active.id })
   }
 }

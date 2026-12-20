@@ -1,8 +1,13 @@
 import { WebSocket, WebSocketServer } from "ws"
 import type { Server } from "node:http"
-import type { Drag, Member, Point, Update } from "./src/protocol.ts"
+import { kinds, type Component, type Kind, type Member, type Point, type Update } from "./src/protocol.ts"
 
-type Room = { members: Map<WebSocket, Member>; position: Point; active?: Drag; expiry?: NodeJS.Timeout; cleanup?: NodeJS.Timeout }
+type Room = {
+  members: Map<WebSocket, Member>
+  components: Map<string, Component>
+  timers: Map<string, NodeJS.Timeout>
+  cleanup?: NodeJS.Timeout
+}
 function send(socket: WebSocket, event: Update) {
   if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(event))
 }
@@ -10,13 +15,34 @@ function publish(room: Room, event: Update, except?: WebSocket) {
   const data = JSON.stringify(event)
   for (const client of room.members.keys()) if (client !== except && client.readyState === WebSocket.OPEN) client.send(data)
 }
-function finish(room: Room, position?: Point) {
-  if (!room.active) return
-  clearTimeout(room.expiry)
-  const id = room.active.id
-  room.active = undefined
-  if (position) room.position = position
-  publish(room, { type: position ? "drag.committed" : "drag.cancelled", id, position: room.position })
+function validPoint(p: Point) {
+  return Number.isFinite(p?.x) && Number.isFinite(p?.y) && Math.abs(p.x) <= 1e7 && Math.abs(p.y) <= 1e7
+}
+function create(room: Room, kind: Kind, center: Point) {
+  const occupied = [...room.components.values()].flatMap((c) => (c.active ? [c.position, c.active.position] : [c.position]))
+  for (let radius = 0; ; radius++) {
+    for (let row = -radius; row <= radius; row++) {
+      for (let col = -radius; col <= radius; col++) {
+        if (Math.max(Math.abs(row), Math.abs(col)) !== radius) continue
+        const x = Math.round(center.x) + col * 252
+        const y = Math.round(center.y) + row * 132
+        if (!validPoint({ x, y }) || occupied.some((p) => Math.abs(x - p.x) < 242 && Math.abs(y - p.y) < 108)) continue
+        const component = { id: crypto.randomUUID(), kind, position: { x, y } }
+        room.components.set(component.id, component)
+        return component
+      }
+    }
+  }
+}
+function finish(room: Room, component: Component, position?: Point) {
+  if (!component.active) return
+  const node = component.id
+  clearTimeout(room.timers.get(node))
+  room.timers.delete(node)
+  const id = component.active.id
+  component.active = undefined
+  if (position) component.position = position
+  publish(room, { type: position ? "drag.committed" : "drag.cancelled", node, id, position: component.position })
 }
 export function attach(server: Server, lease = 15000) {
   const rooms = new Map<string, Room>()
@@ -60,37 +86,53 @@ export function attach(server: Server, lease = 15000) {
           return socket.close(1008)
         clearTimeout(timeout)
         key = m.room
-        room = rooms.get(key) ?? { members: new Map(), position: { x: 0, y: 0 } }
-        rooms.set(key, room)
+        room = rooms.get(key)
+        if (!room) {
+          room = { members: new Map(), components: new Map(), timers: new Map() }
+          create(room, "Server", { x: 0, y: 0 })
+          rooms.set(key, room)
+        }
         clearTimeout(room.cleanup)
         room.members.set(socket, { id, name: m.name.trim() })
         const people = [...room.members.values()]
-        send(socket, { type: "room.snapshot", self: id, people, position: room.position, active: room.active })
+        send(socket, { type: "room.snapshot", self: id, people, components: [...room.components.values()] })
         publish(room, { type: "room.people", people }, socket)
         return
       }
-      if (m.type === "drag.start" && m.node === "server") {
-        if (room.active) return send(socket, { type: "drag.denied", active: room.active })
-        room.active = { owner: id, id: crypto.randomUUID(), position: room.position }
-        room.expiry = setTimeout(finish, lease, room).unref()
-        return publish(room, { type: "drag.granted", active: room.active })
+      if (m.type === "component.create") {
+        if (!kinds.includes(m.kind) || !validPoint(m.position)) return socket.close(1008)
+        return publish(room, { type: "component.created", component: create(room, m.kind, m.position) })
       }
-      if (!room.active || room.active.owner !== id || m.id !== room.active.id) return
-      if (!Number.isFinite(m.position?.x) || !Number.isFinite(m.position?.y)) return socket.close(1008)
+      const node = m.node
+      if (typeof node !== "string") return socket.close(1008)
+      const component = room.components.get(node)
+      if (!component) return
+      if (m.type === "component.delete") {
+        if (component.active) return send(socket, { type: "component.busy", node })
+        room.components.delete(node)
+        return publish(room, { type: "component.deleted", node })
+      }
+      if (m.type === "drag.start") {
+        if (component.active) return send(socket, { type: "drag.denied", node, active: component.active })
+        component.active = { owner: id, id: crypto.randomUUID(), position: component.position }
+        room.timers.set(node, setTimeout(finish, lease, room, component).unref())
+        return publish(room, { type: "drag.granted", node, active: component.active })
+      }
+      if (m.type !== "drag.end" && m.type !== "drag.preview") return socket.close(1008)
+      if (!component.active || component.active.owner !== id || m.id !== component.active.id) return
+      if (!validPoint(m.position)) return socket.close(1008)
       const { x, y } = m.position
-      if (m.type === "drag.end") return finish(room, { x, y })
-      if (m.type === "drag.preview") {
-        room.expiry?.refresh()
-        room.active.position = { x, y }
-        publish(room, { type: "drag.preview", id: m.id, position: { x, y } }, socket)
-      }
+      if (m.type === "drag.end") return finish(room, component, { x, y })
+      room.timers.get(node)?.refresh()
+      component.active.position = { x, y }
+      publish(room, { type: "drag.preview", node, id: m.id, position: { x, y } }, socket)
     })
     socket.on("close", () => {
       clearTimeout(timeout)
       waiting.delete(socket)
       if (!room) return
       room.members.delete(socket)
-      if (room.active?.owner === id) finish(room)
+      for (const component of room.components.values()) if (component.active?.owner === id) finish(room, component)
       if (room.members.size) publish(room, { type: "room.people", people: [...room.members.values()] })
       else room.cleanup = setTimeout(() => rooms.delete(key), 1800000).unref()
     })

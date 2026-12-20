@@ -3,6 +3,7 @@ import { useState, useRef, useLayoutEffect, type PointerEvent } from "react"
 import { ReactFlow, Background, Controls, useReactFlow } from "@xyflow/react"
 import "@xyflow/react/dist/style.css"
 import "./style.css"
+import { kinds, type Component } from "./protocol.ts"
 import { Session } from "./session.ts"
 
 const room = /^#[\w-]{1,64}$/.test(location.hash) ? location.hash.slice(1) : crypto.randomUUID().slice(0, 8)
@@ -28,26 +29,44 @@ function CanvasCamera() {
     observer.observe(canvas)
     return () => observer.disconnect()
   }, [flow])
-  return null
+  return (
+    <nav aria-label="Add components">
+      {kinds.map((kind) => (
+        <button
+          key={kind}
+          disabled={!session.online}
+          onClick={() => {
+            const rect = document.querySelector("main")!.getBoundingClientRect()
+            const center = flow.screenToFlowPosition({ x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 })
+            session.send({ type: "component.create", kind, position: { x: center.x - 113, y: center.y - 44 } })
+          }}
+        >
+          + {kind}
+        </button>
+      ))}
+    </nav>
+  )
 }
 
-function ServerBox() {
+const categories = { Server: "COMPUTE", Database: "STORAGE", Client: "FRONTEND", Queue: "MESSAGING" }
+function ComponentBox({ data }: { data: Component }) {
+  const { id, kind, position, active } = data
   const flow = useReactFlow()
   const offset = useRef<{ x: number; y: number; id: number } | null>(null)
   function start(e: PointerEvent<HTMLDivElement>) {
-    if (e.button || offset.current || !session.start()) return
+    if (e.button || offset.current || !session.start(id)) return
     e.currentTarget.setPointerCapture(e.pointerId)
     const p = flow.screenToFlowPosition({ x: e.clientX, y: e.clientY })
-    offset.current = { x: p.x - session.position.x, y: p.y - session.position.y, id: e.pointerId }
+    offset.current = { x: p.x - position.x, y: p.y - position.y, id: e.pointerId }
   }
   function move(e: PointerEvent, ended: boolean) {
     const o = offset.current
     if (!o || o.id !== e.pointerId) return
     const p = flow.screenToFlowPosition({ x: e.clientX, y: e.clientY })
-    session.move({ x: p.x - o.x, y: p.y - o.y }, ended)
+    session.move(id, { x: p.x - o.x, y: p.y - o.y }, ended)
     if (ended) offset.current = null
   }
-  const owner = session.people.find((p) => p.id === session.active?.owner)
+  const owner = session.people.find((p) => p.id === active?.owner)
   return (
     <div
       className="box nodrag nopan"
@@ -56,31 +75,61 @@ function ServerBox() {
       onPointerUp={(e) => move(e, true)}
       onPointerCancel={() => {
         offset.current = null
-        session.move(session.position, true)
+        session.move(id, position, true)
       }}
     >
       <svg width="42" height="42" viewBox="0 0 40 40" fill="none" stroke="currentColor" strokeWidth="2">
-        {[8, 22].map((y) => (
-          <g key={y}>
-            <rect x="6" y={y} width="28" height="10" rx="3" />
-            <path d={`M11 ${y + 5}h3m3 0h2`} />
-          </g>
-        ))}
+        {kind === "Database" && (
+          <>
+            <ellipse cx="20" cy="10" rx="13" ry="5" />
+            <path d="M7 10v20a13 5 0 0 0 26 0V10M7 20a13 5 0 0 0 26 0" />
+          </>
+        )}
+        {kind === "Client" && (
+          <>
+            <rect x="5" y="7" width="30" height="21" rx="3" />
+            <path d="M20 28v6m-9 0h18" />
+          </>
+        )}
+        {kind === "Queue" && <path d="M3 10h8v20H3zM16 10h8v20h-8zM29 10h8v20h-8z" />}
+        {kind === "Server" &&
+          [8, 22].map((y) => (
+            <g key={y}>
+              <rect x="6" y={y} width="28" height="10" rx="3" />
+              <path d={`M11 ${y + 5}h3m3 0h2`} />
+            </g>
+          ))}
       </svg>
       <div>
-        <small>COMPUTE</small>
-        <strong>Server</strong>
+        <small>{categories[kind]}</small>
+        <strong>{kind}</strong>
       </div>
-      <span className="grip">⠿</span>
+      <button
+        className="remove"
+        aria-label={"Delete " + kind}
+        disabled={!session.online || !!active}
+        onPointerDown={(e) => e.stopPropagation()}
+        onClick={() => session.send({ type: "component.delete", node: id })}
+      >
+        ×
+      </button>
       {owner && <aside>{owner.id === session.self ? "You" : owner.name} · moving</aside>}
     </div>
   )
 }
-const nodeTypes = { server: ServerBox }
+const nodeTypes = { component: ComponentBox }
 function App() {
   const [copied, copy] = useState(false)
   const s = session
-  const position = s.pending?.position ?? s.active?.position ?? s.position
+  const nodes = [...s.components.values()].map((c) => ({
+    id: c.id,
+    type: "component",
+    initialWidth: 226,
+    initialHeight: 88,
+    position: s.pending?.node === c.id ? s.pending.position : (c.active?.position ?? c.position),
+    data: { ...c },
+    draggable: false,
+  }))
   return (
     <>
       <header>
@@ -107,7 +156,7 @@ function App() {
       </header>
       <main>
         <ReactFlow
-          nodes={[{ id: "server", type: "server", initialWidth: 226, initialHeight: 88, position, data: { owner: s.active?.owner }, draggable: false }]}
+          nodes={nodes}
           nodeTypes={nodeTypes}
           nodesConnectable={false}
           elementsSelectable={false}
@@ -122,7 +171,7 @@ function App() {
         <section>
           <small>01 / ARCHITECTURE</small>
           <h1>Shared workspace</h1>
-          <p>Drag the server to move it for everyone.</p>
+          <p>Drag a component to move it for everyone.</p>
           <div className="people">
             {s.people.map((p) => (
               <span key={p.id}>
