@@ -1,10 +1,17 @@
 import { normalizeLabel } from "./protocol.ts"
-import type { Point, Request, Update, Member, Component } from "./protocol.ts"
+import type { Point, Request, Update, Member, Component, Link } from "./protocol.ts"
 export class Session {
   socket?: WebSocket
   people: Member[] = []
   self = ""
   online = false
+  deletionVersion = 0
+  connections = new Map<string, Link>()
+  selected?: string
+  confirming = false
+  connecting?: { source?: string; target?: string; label: string }
+  reveal?: string
+  deletedKind = "component"
   components = new Map<string, Component>()
   drafts = new Map<string, { text: string; original: string; revision: number; saving: boolean; conflict: boolean }>()
   deletionNotice?: ReturnType<typeof setTimeout>
@@ -32,8 +39,17 @@ export class Session {
   send(event: Request) {
     if (this.socket?.readyState === WebSocket.OPEN) this.socket.send(JSON.stringify(event))
   }
-  removeDraftForDeletion(node: string) {
+  removeLink(id: string) {
+    this.removeDraftForDeletion(id, "connection")
+    this.connections.delete(id)
+    if (this.selected === id) this.selected = undefined
+  }
+  removeDraftForDeletion(node: string, kind = "component") {
     if (!this.drafts.delete(node)) return
+    this.showDeletion(kind)
+  }
+  showDeletion(kind: string) {
+    this.deletedKind = kind
     clearTimeout(this.deletionNotice)
     this.deletionNotice = setTimeout(() => {
       this.deletionNotice = undefined
@@ -46,11 +62,15 @@ export class Session {
         this.online = true
         this.self = m.self
         this.people = m.people
+        this.deletionVersion = m.deletionVersion
+        const links = new Map(m.connections.map((c) => [c.id, c]))
+        for (const id of this.connections.keys()) if (!links.has(id)) this.removeLink(id)
+        this.connections = links
         this.components = new Map(m.components.map((c) => [c.id, c]))
         for (const [node, draft] of this.drafts) {
-          const c = this.components.get(node)
+          const c = this.components.get(node) ?? this.connections.get(node)
           if (!c) this.removeDraftForDeletion(node)
-          else if (draft.saving && c.label === normalizeLabel(draft.text)) this.drafts.delete(node)
+          else if (draft.saving && c.label === normalizeLabel(draft.text, this.connections.has(node))) this.drafts.delete(node)
           else {
             draft.saving = false
             draft.conflict = c.labelRevision !== draft.revision
@@ -62,21 +82,36 @@ export class Session {
         break
       case "component.created":
         this.components.set(m.component.id, m.component)
+        if (m.author === this.self) {
+          this.reveal = m.component.id
+          this.edit(m.component)
+        }
+        break
+      case "connection.created":
+        this.connections.set(m.connection.id, m.connection)
+        break
+      case "connection.deleted":
+        this.deletionVersion = m.deletionVersion
+        this.removeLink(m.id)
         break
       case "component.deleted":
+        for (const [key, edge] of this.connections) if (edge.source === m.node || edge.target === m.node) this.removeLink(key)
         this.removeDraftForDeletion(m.node)
         this.components.delete(m.node)
         if (this.pending?.node === m.node) this.pending = undefined
         break
+      case "connection.renamed":
+      case "connection.renameRejected":
       case "component.renamed":
       case "component.renameRejected": {
-        const c = this.components.get(m.node)
+        const c = "node" in m ? this.components.get(m.node) : this.connections.get(m.id)
         if (!c) return
         c.label = m.label
         c.labelRevision = m.labelRevision
-        const draft = this.drafts.get(m.node)
-        if (m.type === "component.renamed") {
-          if (m.author === this.self) this.drafts.delete(m.node)
+        const draft = this.drafts.get(c.id)
+        if ("author" in m) {
+          if (m.author === this.self) this.drafts.delete(c.id)
+          else if (draft) draft.conflict = true
         } else if (draft) {
           draft.saving = false
           draft.conflict = m.reason === "conflict"
@@ -104,25 +139,36 @@ export class Session {
         }
       }
     }
+    if (this.selected && !this.components.has(this.selected) && !this.connections.has(this.selected)) this.selected = undefined
+    if (!this.selected) this.confirming = false
+    const draft = this.connecting
+    if (draft && [draft.source, draft.target].some((id) => id && !this.components.has(id))) {
+      this.connecting = undefined
+      this.showDeletion("endpoint")
+    }
     this.render()
   }
-  edit(c: Component) {
-    if (!this.online) return
+  edit(c: Component | Link) {
+    if (!this.online || this.drafts.has(c.id)) return
     this.drafts.set(c.id, { text: c.label, original: c.label, revision: c.labelRevision, saving: false, conflict: false })
     this.render()
   }
   save(node: string, displayedRevision?: number) {
     const draft = this.drafts.get(node)
-    const c = this.components.get(node)
+    const c = this.components.get(node) ?? this.connections.get(node)
     if (!c || !draft || !this.online || draft.saving) return
     const expectedRevision = draft.conflict ? displayedRevision : draft.revision
     if (expectedRevision === undefined) return
-    const label = normalizeLabel(draft.text)
-    if (!label) return
+    const label = normalizeLabel(draft.text, this.connections.has(node))
+    if (label === undefined) return
     if (label === c.label || (!draft.conflict && label === draft.original)) this.drafts.delete(node)
     else {
       draft.saving = true
-      this.send({ type: "component.rename", node, label, expectedRevision })
+      this.send(
+        "source" in c
+          ? { type: "connection.rename", id: node, label, expectedRevision }
+          : { type: "component.rename", node, label, expectedRevision },
+      )
     }
     this.render()
   }

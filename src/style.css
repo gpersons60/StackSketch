@@ -118,13 +118,6 @@ p {
   border-radius: 10px;
   padding: 4px;
 }
-.remove {
-  padding: 2px 5px;
-  background: transparent;
-  margin-left: auto;
-  font-size: 21px;
-  color: #91a29d;
-}
 strong {
   display: block;
   font-size: 20px;
@@ -173,9 +166,6 @@ footer {
 }
 .box {
   pointer-events: auto;
-}
-.remove:hover {
-  color: #a53636;
 }
 .box {
   gap: 10px;
@@ -269,4 +259,107 @@ button:disabled {
   padding: 10px 14px;
   pointer-events: none;
   z-index: 6;
+}
+.link-tools {
+  position: absolute;
+  right: 18px;
+  top: 16px;
+  z-index: 6;
+  display: flex;
+  gap: 4px;
+  padding: 4px;
+  background: white;
+  border-radius: 12px;
+  box-shadow: 0 3px 14px #10393422;
+}
+.link-tools button {
+  background: #e2f6e9;
+  padding: 9px;
+}
+.link-label {
+  position: absolute;
+  pointer-events: all;
+  background: #fff;
+  border: 1px solid #b7c7c4;
+  border-radius: 7px;
+  padding: 4px 8px;
+  max-width: 150px;
+}
+.link-label.editing {
+  width: 150px;
+  z-index: 6;
+}
+.link-label strong,
+.link-label input {
+  font-size: 13px;
+  margin: 0;
+}
+
+.caption strong {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-height: 21px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.box.chosen {
+  outline: 3px solid #14765e;
+  outline-offset: 3px;
+}
+.box.choosing,
+.choosing .label {
+  cursor: crosshair;
+}
+.box.choosing:hover {
+  background: #e2f6e9;
+}
+.link-tools {
+  align-items: center;
+  max-width: min(380px, 90vw);
+  flex-wrap: wrap;
+  padding: 9px;
+  gap: 8px;
+  overflow-wrap: anywhere;
+}
+.link-tools span {
+  min-width: 0;
+}
+.link-tools button:last-child,
+nav button:last-child {
+  background: #c0f68e;
+}
+.direction {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+}
+.direction span {
+  flex: 1;
+}
+.direction b {
+  display: block;
+  font-size: 14px;
+  letter-spacing: 0;
+}
+.connect-form input {
+  min-width: 0;
+  flex: 1;
+  padding: 8px;
+  color: #172d2c;
+  background: white;
+  border: 1px solid #14765e;
+  border-radius: 7px;
+}
+.connect-form [role="alert"] {
+  width: 100%;
+}
+.link-label.editing {
+  min-width: 150px;
+}
+@media (max-width: 550px) {
+  nav button:last-child {
+    grid-column: span 2;
+  }
 }

@@ -83,6 +83,8 @@ test("a quick drop waits for ownership and keeps its final position", () => {
   const client = new LocalSession("room", "Guest", () => {})
   client.receive({
     type: "room.snapshot",
+    connections: [],
+    deletionVersion: 0,
     self: "a",
     people: [],
     components: [{ id: "s", kind: "Server", label: "Server", labelRevision: 0, position: { x: 0, y: 0 } }],
@@ -118,7 +120,7 @@ test("independent drags, busy deletion, isolated edits and snapshot recovery", {
   const first = await both({ type: "drag.start", node: server })
   const second = await both({ type: "drag.start", node: db }, b)
   assert.equal(second.active.owner, b.snapshot.self)
-  a.send({ type: "component.delete", node: db })
+  a.send({ type: "component.delete", expectedCount: 0, node: db })
   assert.equal((await a.next()).type, "component.busy")
   const move = { type: "drag.preview", node: server, id: first.active.id, position: { x: 75, y: 50 } } as const
   a.send(move)
@@ -133,7 +135,7 @@ test("independent drags, busy deletion, isolated edits and snapshot recovery", {
   assert.equal((await observer.next()).type, "drag.committed")
   a.send({ ...move, type: "drag.end" })
   assert.equal((await observer.next()).node, server)
-  b.send({ type: "component.delete", node: server })
+  b.send({ type: "component.delete", expectedCount: 0, node: server })
   assert.deepEqual(await observer.next(), { type: "component.deleted", node: server })
   assert.deepEqual((await join("one")).snapshot.components, [
     { id: db, kind: "Database", label: "Database", labelRevision: 0, position: end.position },
@@ -147,7 +149,7 @@ test("idle drag expires and permits deletion", { timeout: 3000 }, async (t) => {
   a.send({ type: "drag.start", node })
   assert.equal((await a.next()).type, "drag.granted")
   assert.equal((await a.next()).type, "drag.cancelled")
-  a.send({ type: "component.delete", node })
+  a.send({ type: "component.delete", expectedCount: 0, node })
   assert.equal((await a.next()).type, "component.deleted")
   assert.deepEqual((await join("lease")).snapshot.components, [])
 })
@@ -207,7 +209,7 @@ test("rename during drag and delayed rename after deletion", { timeout: 5000 }, 
   assert.equal(saved.labelRevision, 1)
   assert.equal(saved.label, "Gateway")
   assert.equal(saved.position.x, 25)
-  b.send({ type: "component.delete", node })
+  b.send({ type: "component.delete", expectedCount: 0, node })
   assert.equal((await b.next()).type, "component.deleted")
   b.send({ ...rename, expectedRevision: 1, label: "Late" })
   b.send({ type: "component.create", kind: "Queue", position: { x: 0, y: 0 } })
@@ -216,4 +218,134 @@ test("rename during drag and delayed rename after deletion", { timeout: 5000 }, 
     (await join("editing")).snapshot.components.map((c: { kind: string }) => c.kind),
     ["Queue"],
   )
+})
+
+test("room-local directed pairs, concurrent creation, revisions and cascading deletion", { timeout: 5000 }, async (t) => {
+  const join = await setup(t)
+  const a = await join("graph"),
+    b = await join("graph"),
+    other = await join("elsewhere")
+  const source = a.snapshot.components[0].id
+  a.send({ type: "component.create", kind: "Client", position: { x: 400, y: 0 } })
+  const target = (await a.next()).component.id
+  assert.equal((await b.next()).component.id, target)
+  const create = { type: "connection.create", source, target, deletionVersion: 0 } as const
+  a.send({ ...create, label: "x".repeat(41) })
+  a.send({ ...create, target: source })
+  a.send({ ...create, target: other.snapshot.components[0].id })
+  a.send({ ...create, source: "missing" })
+  a.send(create)
+  b.send(create)
+  const first = await a.next()
+  assert.equal(first.type, "connection.created")
+  assert.deepEqual(first, await b.next())
+  const edge = first.connection
+  assert.deepEqual(edge, { source, target, id: edge.id, label: "", labelRevision: 0 })
+  assert.match(edge.id, /^[a-f0-9-]{36}$/)
+  a.send(create)
+  a.send({ ...create, source: target, target: source, label: " SQL " })
+  const reverse = (await a.next()).connection
+  assert.equal(reverse.source, target)
+  assert.equal(reverse.label, "SQL")
+  assert.equal((await b.next()).connection.id, reverse.id)
+  assert.notEqual(edge.id, reverse.id)
+  const rename = { type: "connection.rename", id: edge.id, label: " HTTP ", expectedRevision: 0 } as const
+  a.send({ ...rename, label: "x".repeat(41) })
+  assert.equal((await a.next()).reason, "invalid")
+  a.send(rename)
+  const accepted = await b.next()
+  assert.deepEqual(accepted, { type: "connection.renamed", id: edge.id, label: "HTTP", labelRevision: 1, author: a.snapshot.self })
+  assert.deepEqual(await a.next(), accepted)
+  b.send({ ...rename, label: "REST" })
+  assert.deepEqual(await b.next(), { type: "connection.renameRejected", id: edge.id, label: "HTTP", labelRevision: 1, reason: "conflict" })
+  const recovered = await join("graph")
+  assert.deepEqual(recovered.snapshot.connections, [{ ...edge, label: "HTTP", labelRevision: 1 }, reverse])
+  b.send({ ...rename, label: "  ", expectedRevision: 1 })
+  const cleared = await a.next()
+  assert.equal(cleared.label, "")
+  assert.equal(cleared.labelRevision, 2)
+  a.send({ type: "connection.delete", id: edge.id })
+  assert.deepEqual(await a.next(), { type: "connection.deleted", id: edge.id, deletionVersion: 1 })
+  a.send({ ...rename, expectedRevision: 2 })
+  a.send({ type: "connection.delete", id: edge.id })
+  a.send(create)
+  a.send({ type: "component.rename", node: target, label: "Still here", expectedRevision: 0 })
+  assert.equal((await a.next()).label, "Still here")
+  const remaining = await join("graph")
+  assert.deepEqual(remaining.snapshot.connections, [reverse])
+  assert.equal(remaining.snapshot.components.length, 2)
+  a.send({ ...create, deletionVersion: remaining.snapshot.deletionVersion })
+  const replacement = (await a.next()).connection
+  assert.notEqual(replacement.id, edge.id)
+  a.send({ type: "component.delete", expectedCount: 1, node: source })
+  a.send({ type: "connection.rename", id: replacement.id, label: "Confirmed", expectedRevision: 0 })
+  assert.equal((await a.next()).label, "Confirmed")
+  a.send({ type: "component.delete", expectedCount: 2, node: source })
+  assert.deepEqual(await a.next(), { type: "component.deleted", node: source })
+  a.send(create)
+  a.send({ ...rename, id: replacement.id })
+  a.send({ type: "component.rename", node: target, label: "Alive", expectedRevision: 1 })
+  assert.equal((await a.next()).label, "Alive")
+  assert.deepEqual((await join("graph")).snapshot.connections, [])
+  other.send({ type: "component.rename", node: other.snapshot.components[0].id, label: "Isolated", expectedRevision: 0 })
+  assert.equal((await other.next()).label, "Isolated")
+})
+
+import { connectionGeometry, layoutConnections } from "../src/geometry.ts"
+test("boundary intersections, reverse lanes, label alternatives and overlapping cards", () => {
+  const a = { x: 0, y: 0 },
+    b = { x: 700, y: 0 }
+  const route = (from: typeof a, to: typeof a, paired = false) => connectionGeometry(from, to, paired, [a, b])
+  assert.deepEqual(route(a, b).start, { x: 226, y: 44 })
+  assert.deepEqual(route(a, b).end, { x: 700, y: 44 })
+  assert.deepEqual(route(a, { x: 0, y: 300 }).start, { x: 113, y: 88 })
+  assert.deepEqual(route(a, { x: 0, y: 300 }).end, { x: 113, y: 300 })
+  assert.notEqual(route(a, b, true).start.y, route(b, a, true).end.y)
+  assert.equal(route(a, { x: 300, y: 300 }).start.y, 88)
+  assert.doesNotMatch(route(a, a).path, /NaN|Infinity/)
+  assert.notDeepEqual(route(a, a).start, route(a, a).end)
+  const blocked = connectionGeometry(a, b, false, [a, b, { x: 350, y: 0 }], 60)
+  assert.deepEqual(blocked.label, { x: 463, y: -22 })
+  const offset = connectionGeometry(a, b, false, [a, b, { x: 360, y: 0 }], 60)
+  assert.equal(offset.label.x, 226 + 474 * 0.2)
+})
+
+test("vertical reverse labels stagger deterministically and return to the midpoint when clear", () => {
+  const positions = new Map([
+    ["a", { x: 0, y: 0 }],
+    ["b", { x: 0, y: 320 }],
+  ])
+  const first = { id: "1", source: "a", target: "b", label: "HTTP", labelRevision: 0 }
+  const second = { ...first, id: "2", source: "b", target: "a", label: "Response" }
+  const layout = (links: (typeof first)[]) => layoutConnections(links, positions, new Set())
+  const routes = layout([first, second])
+  assert.deepEqual(layout([second, first]), routes)
+  const a = routes.get("1")!.label,
+    b = routes.get("2")!.label
+  assert.equal(a.y, 204)
+  assert.ok(Math.abs(a.y - b.y) >= 31)
+  assert.equal(layout([{ ...first, label: "" }, second]).get("2")!.label.y, 204)
+  assert.equal(layout([second]).get("2")!.label.y, 204)
+  positions.set("b", { x: 0, y: 132 })
+  const tight = layout([{ ...first, label: "A very long label" }, second])
+  assert.ok(Math.abs(tight.get("1")!.label.x - tight.get("2")!.label.x) >= 125)
+  positions.set("b", { x: 500, y: 0 })
+  const horizontal = layout([first, second])
+  assert.equal(horizontal.get("1")!.label.x, 363)
+  assert.equal(horizontal.get("2")!.label.x, 363)
+})
+
+test("crossing labels avoid each other and skip obstructed alternatives", () => {
+  const positions = new Map([
+    ["a", { x: 500, y: 0 }],
+    ["b", { x: 500, y: 600 }],
+    ["c", { x: 0, y: 300 }],
+    ["d", { x: 1000, y: 300 }],
+    ["block", { x: 340, y: 300 }],
+  ])
+  const vertical = { id: "1", source: "a", target: "b", label: "HTTP", labelRevision: 0 }
+  const horizontal = { ...vertical, id: "2", source: "c", target: "d" }
+  const routes = layoutConnections([horizontal, vertical], positions, new Set())
+  assert.deepEqual(routes.get("1")!.label, { x: 613, y: 344 })
+  assert.deepEqual(routes.get("2")!.label, { x: 226 + 774 * 0.65, y: 344 })
 })

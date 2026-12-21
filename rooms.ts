@@ -1,9 +1,12 @@
 import { WebSocket, WebSocketServer } from "ws"
 import type { Server } from "node:http"
-import { normalizeLabel, kinds, type Component, type Kind, type Member, type Point, type Update } from "./src/protocol.ts"
+import { normalizeLabel, kinds, type Link, type Component, type Kind, type Member, type Point, type Update } from "./src/protocol.ts"
 
 type Room = {
   members: Map<WebSocket, Member>
+  deletionVersion: number
+  deletedPairs: Map<string, number>
+  connections: Map<string, Link>
   components: Map<string, Component>
   timers: Map<string, NodeJS.Timeout>
   cleanup?: NodeJS.Timeout
@@ -88,40 +91,95 @@ export function attach(server: Server, lease = 15000) {
         key = m.room
         room = rooms.get(key)
         if (!room) {
-          room = { members: new Map(), components: new Map(), timers: new Map() }
+          room = {
+            deletionVersion: 0,
+            deletedPairs: new Map(),
+            members: new Map(),
+            connections: new Map(),
+            components: new Map(),
+            timers: new Map(),
+          }
           create(room, "Server", { x: 0, y: 0 })
           rooms.set(key, room)
         }
         clearTimeout(room.cleanup)
         room.members.set(socket, { id, name: m.name.trim() })
         const people = [...room.members.values()]
-        send(socket, { type: "room.snapshot", self: id, people, components: [...room.components.values()] })
+        send(socket, {
+          type: "room.snapshot",
+          self: id,
+          people,
+          components: [...room.components.values()],
+          connections: [...room.connections.values()],
+          deletionVersion: room.deletionVersion,
+        })
         publish(room, { type: "room.people", people }, socket)
         return
       }
       if (m.type === "component.create") {
         if (!kinds.includes(m.kind) || !validPoint(m.position)) return socket.close(1008)
-        return publish(room, { type: "component.created", component: create(room, m.kind, m.position) })
+        return publish(room, { type: "component.created", author: id, component: create(room, m.kind, m.position) })
+      }
+      if (m.type === "connection.create") {
+        const { source, target, deletionVersion } = m
+        if (source === target || !room.components.has(source) || !room.components.has(target)) return
+        const pair = source + ":" + target
+        if (
+          !Number.isSafeInteger(deletionVersion) ||
+          deletionVersion > room.deletionVersion ||
+          deletionVersion < (room.deletedPairs.get(pair) ?? 0)
+        )
+          return
+        for (const edge of room.connections.values()) if (edge.source === source && edge.target === target) return
+        const label = normalizeLabel(m.label === undefined ? "" : m.label, true)
+        if (label === undefined) return
+        const connection = { id: crypto.randomUUID(), source, target, label, labelRevision: 0 }
+        room.deletedPairs.delete(pair)
+        room.connections.set(connection.id, connection)
+        return publish(room, { type: "connection.created", connection })
+      }
+      if (m.type === "connection.delete") {
+        const edge = room.connections.get(m.id)
+        if (!edge) return
+        room.connections.delete(edge.id)
+        const deletionVersion = ++room.deletionVersion
+        room.deletedPairs.set(edge.source + ":" + edge.target, deletionVersion)
+        return publish(room, { type: "connection.deleted", id: edge.id, deletionVersion })
+      }
+      if (m.type === "component.rename" || m.type === "connection.rename") {
+        const edge = m.type === "connection.rename"
+        const item = edge ? room.connections.get(m.id) : room.components.get(m.node)
+        if (!item) return
+        const label = normalizeLabel(m.label, edge)
+        const current = { label: item.label, labelRevision: item.labelRevision }
+        const valid = label !== undefined && Number.isSafeInteger(m.expectedRevision) && m.expectedRevision >= 0
+        if (!valid || m.expectedRevision !== item.labelRevision) {
+          const reason = valid ? "conflict" : "invalid"
+          return send(
+            socket,
+            edge
+              ? { type: "connection.renameRejected", id: item.id, ...current, reason }
+              : { type: "component.renameRejected", node: item.id, ...current, reason },
+          )
+        }
+        if (label === item.label) return
+        item.label = label
+        const change = { label, labelRevision: ++item.labelRevision, author: id }
+        return publish(
+          room,
+          edge ? { type: "connection.renamed", id: item.id, ...change } : { type: "component.renamed", node: item.id, ...change },
+        )
       }
       const node = m.node
       if (typeof node !== "string") return socket.close(1008)
       const component = room.components.get(node)
       if (!component) return
-      if (m.type === "component.rename") {
-        const label = normalizeLabel(m.label)
-        const { labelRevision } = component
-        const valid = label && Number.isSafeInteger(m.expectedRevision) && m.expectedRevision >= 0
-        if (!valid || m.expectedRevision !== labelRevision) {
-          const reason = valid ? "conflict" : "invalid"
-          return send(socket, { type: "component.renameRejected", node, label: component.label, labelRevision, reason })
-        }
-        if (label === component.label) return
-        component.label = label
-        component.labelRevision++
-        return publish(room, { type: "component.renamed", node, label, labelRevision: component.labelRevision, author: id })
-      }
       if (m.type === "component.delete") {
         if (component.active) return send(socket, { type: "component.busy", node })
+        const incident = [...room.connections.values()].filter((edge) => edge.source === node || edge.target === node)
+        if (incident.length !== m.expectedCount) return
+        for (const edge of incident) room.connections.delete(edge.id)
+        for (const pair of room.deletedPairs.keys()) if (pair.startsWith(node + ":") || pair.endsWith(":" + node)) room.deletedPairs.delete(pair)
         room.components.delete(node)
         return publish(room, { type: "component.deleted", node })
       }
