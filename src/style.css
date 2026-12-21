@@ -212,3 +212,61 @@ button:disabled {
     grid-template-columns: 1fr 1fr;
   }
 }
+.caption {
+  min-width: 0;
+  flex: 1;
+}
+.label {
+  cursor: text;
+}
+.label strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.label input {
+  width: 100%;
+  margin-top: 4px;
+  padding: 0;
+  border: 0;
+  outline: 2px solid #14765e;
+  border-radius: 3px;
+  font:
+    700 20px Arial,
+    sans-serif;
+  color-scheme: light;
+  background: #fff;
+  color: #172d2c;
+  caret-color: currentColor;
+  user-select: text;
+  -webkit-user-select: text;
+}
+.label [role="alert"] {
+  position: absolute;
+  bottom: 100%;
+  left: 0;
+  width: 100%;
+  padding: 8px;
+  background: #16463c;
+  color: white;
+  border-radius: 8px;
+  overflow-wrap: anywhere;
+  font-size: 13px;
+}
+
+.label input::selection {
+  background: #16463c;
+  color: white;
+}
+.notice {
+  position: absolute;
+  top: 16px;
+  left: 50%;
+  transform: translateX(-50%);
+  background: #16463c;
+  color: white;
+  border-radius: 8px;
+  padding: 10px 14px;
+  pointer-events: none;
+  z-index: 6;
+}

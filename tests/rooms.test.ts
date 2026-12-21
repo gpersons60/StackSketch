@@ -81,7 +81,12 @@ test("a quick drop waits for ownership and keeps its final position", () => {
     }
   }
   const client = new LocalSession("room", "Guest", () => {})
-  client.receive({ type: "room.snapshot", self: "a", people: [], components: [{ id: "s", kind: "Server", position: { x: 0, y: 0 } }] })
+  client.receive({
+    type: "room.snapshot",
+    self: "a",
+    people: [],
+    components: [{ id: "s", kind: "Server", label: "Server", labelRevision: 0, position: { x: 0, y: 0 } }],
+  })
   client.start("s")
   client.move("s", { x: 4, y: 7 }, true)
   assert.equal(events.length, 1)
@@ -130,7 +135,9 @@ test("independent drags, busy deletion, isolated edits and snapshot recovery", {
   assert.equal((await observer.next()).node, server)
   b.send({ type: "component.delete", node: server })
   assert.deepEqual(await observer.next(), { type: "component.deleted", node: server })
-  assert.deepEqual((await join("one")).snapshot.components, [{ id: db, kind: "Database", position: end.position }])
+  assert.deepEqual((await join("one")).snapshot.components, [
+    { id: db, kind: "Database", label: "Database", labelRevision: 0, position: end.position },
+  ])
   assert.equal(leaked, false)
 })
 test("idle drag expires and permits deletion", { timeout: 3000 }, async (t) => {
@@ -143,4 +150,70 @@ test("idle drag expires and permits deletion", { timeout: 3000 }, async (t) => {
   a.send({ type: "component.delete", node })
   assert.equal((await a.next()).type, "component.deleted")
   assert.deepEqual((await join("lease")).snapshot.components, [])
+})
+
+test("rename validation, conflict, room isolation and recovery after movement", { timeout: 5000 }, async (t) => {
+  const join = await setup(t)
+  const a = await join("labels"),
+    b = await join("labels"),
+    other = await join("isolated")
+  let leaked = false
+  other.ws.on("message", () => (leaked = true))
+  const initial = a.snapshot.components[0]
+  const node = initial.id
+  assert.equal(initial.label, "Server")
+  assert.equal(initial.labelRevision, 0)
+  const rename = { type: "component.rename", node, label: " Server ", expectedRevision: 0 } as const
+  a.send(rename)
+  for (const label of ["   ", "x".repeat(41)]) {
+    a.send({ ...rename, label })
+    assert.deepEqual(await a.next(), { type: "component.renameRejected", node, label: "Server", labelRevision: 0, reason: "invalid" })
+  }
+  const label = "A".repeat(40)
+  a.send({ ...rename, label: " " + label + " " })
+  const accepted = { type: "component.renamed", node, label, labelRevision: 1, author: a.snapshot.self }
+  assert.deepEqual(await a.next(), accepted)
+  assert.deepEqual(await b.next(), accepted)
+  b.send({ ...rename, label: "Draft" })
+  assert.deepEqual(await b.next(), { type: "component.renameRejected", node, label, labelRevision: 1, reason: "conflict" })
+  b.send({ ...rename, label: "Draft", expectedRevision: 1 })
+  assert.deepEqual(await a.next(), { ...accepted, label: "Draft", labelRevision: 2, author: b.snapshot.self })
+  a.send({ type: "drag.start", node })
+  const grant = await a.next()
+  const position = { x: 100, y: 50 }
+  a.send({ type: "drag.end", node, id: grant.active.id, position })
+  assert.equal((await a.next()).type, "drag.committed")
+  a.ws.close()
+  await once(a.ws, "close")
+  assert.deepEqual((await join("labels")).snapshot.components, [{ ...initial, label: "Draft", labelRevision: 2, position }])
+  assert.equal(leaked, false)
+})
+
+test("rename during drag and delayed rename after deletion", { timeout: 5000 }, async (t) => {
+  const join = await setup(t)
+  const a = await join("editing"),
+    b = await join("editing")
+  const node = a.snapshot.components[0].id
+  a.send({ type: "drag.start", node })
+  const { active } = await a.next()
+  assert.equal((await b.next()).active.id, active.id)
+  const rename = { type: "component.rename", node, label: "Gateway", expectedRevision: 0 } as const
+  b.send(rename)
+  assert.equal((await a.next()).labelRevision, 1)
+  assert.equal((await b.next()).label, "Gateway")
+  a.send({ type: "drag.end", node, id: active.id, position: { x: 25, y: 12 } })
+  assert.equal((await b.next()).type, "drag.committed")
+  const [saved] = (await join("editing")).snapshot.components
+  assert.equal(saved.labelRevision, 1)
+  assert.equal(saved.label, "Gateway")
+  assert.equal(saved.position.x, 25)
+  b.send({ type: "component.delete", node })
+  assert.equal((await b.next()).type, "component.deleted")
+  b.send({ ...rename, expectedRevision: 1, label: "Late" })
+  b.send({ type: "component.create", kind: "Queue", position: { x: 0, y: 0 } })
+  assert.equal((await b.next()).type, "component.created")
+  assert.deepEqual(
+    (await join("editing")).snapshot.components.map((c: { kind: string }) => c.kind),
+    ["Queue"],
+  )
 })

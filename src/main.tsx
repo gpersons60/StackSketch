@@ -3,14 +3,26 @@ import { useState, useRef, useLayoutEffect, type PointerEvent } from "react"
 import { ReactFlow, Background, Controls, useReactFlow } from "@xyflow/react"
 import "@xyflow/react/dist/style.css"
 import "./style.css"
-import { kinds, type Component } from "./protocol.ts"
+import { normalizeLabel, kinds, type Component } from "./protocol.ts"
 import { Session } from "./session.ts"
 
 const room = /^#[\w-]{1,64}$/.test(location.hash) ? location.hash.slice(1) : crypto.randomUUID().slice(0, 8)
 history.replaceState(null, "", "#" + room)
 window.onhashchange = () => location.reload()
-const root = createRoot(document.getElementById("root")!)
+const app = document.getElementById("root")!
+const root = createRoot(app)
 const session = new Session(room, "Guest " + Math.floor(100 + Math.random() * 900), render)
+app.addEventListener(
+  "click",
+  (event) => {
+    const editor = event.target instanceof Element ? event.target.closest<HTMLElement>("[data-editor]") : null
+    for (const id of session.drafts.keys()) {
+      if (id !== editor?.dataset.editor) session.save(id)
+    }
+  },
+  true,
+)
+
 function CanvasCamera() {
   const flow = useReactFlow()
   useLayoutEffect(() => {
@@ -49,8 +61,12 @@ function CanvasCamera() {
 }
 
 const categories = { Server: "COMPUTE", Database: "STORAGE", Client: "FRONTEND", Queue: "MESSAGING" }
+function selectLabel(input: HTMLInputElement | null) {
+  input?.select()
+}
 function ComponentBox({ data }: { data: Component }) {
   const { id, kind, position, active } = data
+  const draft = session.drafts.get(id)
   const flow = useReactFlow()
   const offset = useRef<{ x: number; y: number; id: number } | null>(null)
   function start(e: PointerEvent<HTMLDivElement>) {
@@ -100,13 +116,54 @@ function ComponentBox({ data }: { data: Component }) {
             </g>
           ))}
       </svg>
-      <div>
+      <div className="caption">
         <small>{categories[kind]}</small>
-        <strong>{kind}</strong>
+        <div
+          className="label"
+          data-editor={draft ? id : undefined}
+          onPointerDown={(e) => e.stopPropagation()}
+          onDoubleClick={(e) => {
+            e.stopPropagation()
+            if (!draft) session.edit(data)
+          }}
+        >
+          {draft ? (
+            <>
+              <input
+                aria-label="Component label"
+                autoFocus
+                ref={selectLabel}
+                readOnly={draft.saving || !session.online}
+                value={draft.text}
+                onChange={(e) => {
+                  draft.text = e.target.value
+                  render()
+                }}
+                onKeyDown={(e) => {
+                  e.stopPropagation()
+                  if (e.nativeEvent.isComposing || draft.saving) return
+                  if (e.key === "Enter") session.save(id, data.labelRevision)
+                  if (e.key === "Escape") {
+                    session.drafts.delete(id)
+                    render()
+                  }
+                }}
+              />
+              {(!normalizeLabel(draft.text) || draft.conflict) && (
+                <span role="alert">
+                  {!normalizeLabel(draft.text) && "Use 1–40 characters. "}
+                  {draft.conflict && <>Name changed to “{data.label}”. Enter replaces it. Escape keeps it.</>}
+                </span>
+              )}
+            </>
+          ) : (
+            <strong title={data.label}>{data.label}</strong>
+          )}
+        </div>
       </div>
       <button
         className="remove"
-        aria-label={"Delete " + kind}
+        aria-label={"Delete " + data.label}
         disabled={!session.online || !!active}
         onPointerDown={(e) => e.stopPropagation()}
         onClick={() => session.send({ type: "component.delete", node: id })}
@@ -181,6 +238,11 @@ function App() {
             ))}
           </div>
         </section>
+        {s.deletionNotice && (
+          <div className="notice" role="status">
+            The component you were editing was deleted.
+          </div>
+        )}
         <footer>In memory · Empty rooms expire after 30 min</footer>
       </main>
     </>

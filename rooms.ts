@@ -1,6 +1,6 @@
 import { WebSocket, WebSocketServer } from "ws"
 import type { Server } from "node:http"
-import { kinds, type Component, type Kind, type Member, type Point, type Update } from "./src/protocol.ts"
+import { normalizeLabel, kinds, type Component, type Kind, type Member, type Point, type Update } from "./src/protocol.ts"
 
 type Room = {
   members: Map<WebSocket, Member>
@@ -27,7 +27,7 @@ function create(room: Room, kind: Kind, center: Point) {
         const x = Math.round(center.x) + col * 252
         const y = Math.round(center.y) + row * 132
         if (!validPoint({ x, y }) || occupied.some((p) => Math.abs(x - p.x) < 242 && Math.abs(y - p.y) < 108)) continue
-        const component = { id: crypto.randomUUID(), kind, position: { x, y } }
+        const component = { id: crypto.randomUUID(), kind, label: kind, labelRevision: 0, position: { x, y } }
         room.components.set(component.id, component)
         return component
       }
@@ -107,6 +107,19 @@ export function attach(server: Server, lease = 15000) {
       if (typeof node !== "string") return socket.close(1008)
       const component = room.components.get(node)
       if (!component) return
+      if (m.type === "component.rename") {
+        const label = normalizeLabel(m.label)
+        const { labelRevision } = component
+        const valid = label && Number.isSafeInteger(m.expectedRevision) && m.expectedRevision >= 0
+        if (!valid || m.expectedRevision !== labelRevision) {
+          const reason = valid ? "conflict" : "invalid"
+          return send(socket, { type: "component.renameRejected", node, label: component.label, labelRevision, reason })
+        }
+        if (label === component.label) return
+        component.label = label
+        component.labelRevision++
+        return publish(room, { type: "component.renamed", node, label, labelRevision: component.labelRevision, author: id })
+      }
       if (m.type === "component.delete") {
         if (component.active) return send(socket, { type: "component.busy", node })
         room.components.delete(node)
