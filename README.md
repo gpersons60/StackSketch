@@ -36,6 +36,10 @@ Open http://127.0.0.1:5173 in your browser. Copy the room link into another tab.
 - With the corresponding Playwright engines installed, run `ENGINE=firefox npm run browser` and `ENGINE=webkit npm run browser`. Check Safari separately for long-label contrast and window switching.
 - Drag different components simultaneously in two windows. Close one mid-drag and drop the other. Reload to verify that only the finished move was saved. A separate room should see neither edit.
 
+## WebSocket benchmarks
+
+Run `npm run bench:server` for the local room matrix and `npm run bench:browser` for a two-context Playwright drag. Both start isolated servers and write ignored JSON files under `benchmarks/results/`. See the [Milestone 4A baseline](benchmarks/BASELINE.md) for browser setup, trial settings, measured results and limitations.
+
 ## Decisions and progress
 
 React Flow handles the viewport. The client converts pointer events to canvas coordinates. Each tab has one WebSocket connection. Node.js and ws route events only to peers in the same room. Each room holds a map keyed by server-generated component UUIDs. The toolbar requests placement near the viewport center in canvas coordinates. The server searches outward for space clear of committed positions and previews. On crowded or zoomed-in canvases, pan or zoom out to find new components. Manual moves can overlap.
@@ -50,4 +54,4 @@ A room snapshot includes all components, connections, labels, label revisions, c
 
 Only local development is supported. Guests have generated names. No accounts, database or deployment. Rooms expire 30 minutes after the last participant leaves or when the process stops. Idle grabs expire after 15 seconds. The build produces frontend assets only.
 
-Milestones 1, 2, 3A and 3B are complete. Defer cursors and measure traffic before deciding on throttling. Keep explanations brief during development and save deeper walkthroughs for interview prep.
+Milestones 1, 2, 3A, 3B and 4A are complete. Movement previews remain unthrottled. Interval comparisons and live cursors are future work. Keep explanations brief during development and save deeper walkthroughs for interview prep.
