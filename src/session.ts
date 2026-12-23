@@ -1,7 +1,10 @@
+import { PreviewThrottle, defaultPreviewMs } from "./preview.ts"
 import { normalizeLabel } from "./protocol.ts"
 import type { Point, Request, Update, Member, Component, Link } from "./protocol.ts"
 export class Session {
   socket?: WebSocket
+  private reconnect?: ReturnType<typeof setTimeout>
+  private previews?: PreviewThrottle
   people: Member[] = []
   self = ""
   online = false
@@ -20,20 +23,40 @@ export class Session {
     public room: string,
     public name: string,
     public render: () => void,
+    private previewMs = defaultPreviewMs,
   ) {
     this.connect()
   }
+  private resetDrag() {
+    this.previews?.cancel()
+    this.previews = undefined
+    this.pending = undefined
+  }
+  dispose() {
+    clearTimeout(this.reconnect)
+    clearTimeout(this.deletionNotice)
+    this.deletionNotice = undefined
+    this.resetDrag()
+    this.online = false
+    const socket = this.socket
+    this.socket = undefined
+    if (socket) {
+      socket.onopen = socket.onmessage = socket.onclose = null
+      socket.close()
+    }
+  }
   connect() {
+    this.dispose()
     const socket = (this.socket = new WebSocket(location.origin.replace(/^http/, "ws") + "/socket"))
     socket.onopen = () => this.send({ type: "room.join", room: this.room, name: this.name })
     socket.onmessage = (e) => this.receive(JSON.parse(e.data))
     socket.onclose = () => {
       this.online = false
       this.people = []
-      this.pending = undefined
+      this.resetDrag()
       for (const c of this.components.values()) c.active = undefined
       this.render()
-      setTimeout(() => this.connect(), 1000)
+      this.reconnect = setTimeout(() => this.connect(), 1000)
     }
   }
   send(event: Request) {
@@ -59,6 +82,7 @@ export class Session {
   receive(m: Update) {
     switch (m.type) {
       case "room.snapshot":
+        this.resetDrag()
         this.online = true
         this.self = m.self
         this.people = m.people
@@ -98,7 +122,7 @@ export class Session {
         for (const [key, edge] of this.connections) if (edge.source === m.node || edge.target === m.node) this.removeLink(key)
         this.removeDraftForDeletion(m.node)
         this.components.delete(m.node)
-        if (this.pending?.node === m.node) this.pending = undefined
+        if (this.pending?.node === m.node) this.resetDrag()
         break
       case "connection.renamed":
       case "connection.renameRejected":
@@ -124,17 +148,18 @@ export class Session {
         const c = this.components.get(m.node)
         if (!c) return
         if ("active" in m) {
+          const prior = c.active
           c.active = m.active
           if (this.pending?.node === m.node) {
-            if (m.active.owner !== this.self) this.pending = undefined
-            else this.flush()
+            if (m.type === "drag.denied" || m.active.owner !== this.self || (prior && prior.id !== m.active.id)) this.resetDrag()
+            else if (!prior) this.flush()
           }
         } else if (c.active?.id === m.id) {
           if (m.type === "drag.preview") c.active.position = m.position
           else {
             c.position = m.position
             c.active = undefined
-            if (this.pending?.node === m.node) this.pending = undefined
+            if (this.pending?.node === m.node) this.resetDrag()
           }
         }
       }
@@ -189,6 +214,17 @@ export class Session {
     if (!this.pending) return
     const { node, ended, position } = this.pending
     const active = this.components.get(node)?.active
-    if (active?.owner === this.self) this.send({ type: ended ? "drag.end" : "drag.preview", node, position, id: active.id })
+    if (active?.owner !== this.self) return
+    const id = active.id
+    if (ended) {
+      this.previews?.cancel()
+      this.previews = undefined
+      this.send({ type: "drag.end", node, position, id })
+      return
+    }
+    this.previews ??= new PreviewThrottle((latest) => {
+      this.send({ type: "drag.preview", node, position: latest, id })
+    }, this.previewMs)
+    this.previews.push(position)
   }
 }

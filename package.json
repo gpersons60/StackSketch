@@ -5,11 +5,13 @@
   "scripts": {
     "dev": "node --import tsx server.ts",
     "check": "tsc --noEmit",
-    "test": "node --import tsx --test tests/rooms.test.ts",
+    "test": "node --import tsx --test tests/rooms.test.ts tests/preview.test.ts",
     "build": "npm run check && vite build",
     "browser": "node tests/browser.mjs",
     "bench:server": "node --import tsx benchmarks/server.ts",
-    "bench:browser": "npm run build && node --import tsx benchmarks/browser.ts"
+    "bench:browser": "node --import tsx benchmarks/browser.ts",
+    "bench:compare": "node --import tsx benchmarks/server.ts --compare",
+    "bench:browser:compare": "node --import tsx benchmarks/browser.ts --compare"
   },
   "dependencies": {
     "@xyflow/react": "^12.12.1",

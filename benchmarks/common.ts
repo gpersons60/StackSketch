@@ -18,3 +18,9 @@ export async function save(name: string, data: object) {
   await writeFile(file, JSON.stringify({ date, environment, trials, ...data }, null, 2) + "\n")
   console.log(file.pathname)
 }
+
+export function stats(values: number[]) {
+  if (!values.length) return { meanMs: null, p95Ms: null }
+  values.sort((a, b) => a - b)
+  return { meanMs: round(values.reduce((sum, n) => sum + n, 0) / values.length), p95Ms: round(values[Math.ceil(values.length * 0.95) - 1]) }
+}

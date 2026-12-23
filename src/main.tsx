@@ -23,7 +23,16 @@ history.replaceState(null, "", "#" + room)
 window.onhashchange = () => location.reload()
 const app = document.getElementById("root")!
 const root = createRoot(app)
-const session = new Session(room, "Guest " + Math.floor(100 + Math.random() * 900), render)
+declare const __PREVIEW_MS__: number
+const session = new Session(
+  room,
+  "Guest " + Math.floor(100 + Math.random() * 900),
+  render,
+  typeof __PREVIEW_MS__ === "undefined" ? undefined : __PREVIEW_MS__,
+)
+window.addEventListener("pagehide", (event) => {
+  if (!event.persisted) session.dispose()
+})
 app.addEventListener(
   "click",
   (event) => {

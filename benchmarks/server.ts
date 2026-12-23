@@ -3,9 +3,10 @@ import { once } from "node:events"
 import { createServer } from "node:http"
 import { setTimeout as sleep } from "node:timers/promises"
 import { WebSocket } from "ws"
+import { PreviewThrottle, intervals } from "../src/preview.ts"
 import { attach } from "../rooms.ts"
 import type { Point, Request, Update } from "../src/protocol.ts"
-import { option, round, save, trials } from "./common.ts"
+import { option, round, save, trials, stats } from "./common.ts"
 
 const duration = option("SECONDS_PER_TRIAL", 2)
 const warmup = option("WARMUP_SECONDS", 0.5)
@@ -19,17 +20,17 @@ async function waitUntil(test: () => boolean) {
   }
 }
 
-function latencyStats(values: number[]) {
-  values.sort((a, b) => a - b)
-  return { meanMs: round(values.reduce((sum, n) => sum + n, 0) / values.length), p95Ms: round(values[Math.ceil(values.length * 0.95) - 1]) }
-}
-
-async function trial(url: string, size: number, active: number, hz: number) {
+const compare = process.argv.includes("--compare")
+async function trial(url: string, size: number, active: number, hz: number, interval?: number) {
   const room = crypto.randomUUID()
   const clients: WebSocket[] = []
   const drags = new Map<string, { owner: number; node: string; id: string; position: Point }>()
   const sent = new Map<string, { time: number; y: number; recipients: Set<number> }>()
   const latency: number[] = []
+  const gaps: number[] = []
+  const last = new Map<string, number>()
+  let generated = 0
+  const throttles = new Map<string, PreviewThrottle>()
   const components: string[] = []
   const members: string[] = []
   const commits = new Set<string>()
@@ -56,6 +57,10 @@ async function trial(url: string, size: number, active: number, hz: number) {
           assert(drag && drag.owner !== i && drag.node === m.node && entry && entry.y === m.position.y && !entry.recipients.has(i))
           entry.recipients.add(i)
           latency.push(received - entry.time)
+          const key = m.id + ":" + i
+          const previous = last.get(key)
+          if (previous !== undefined) gaps.push(received - previous)
+          last.set(key, received)
           outgoing += Buffer.byteLength(raw as Buffer)
         } else if (m.type === "drag.committed") {
           const drag = drags.get(m.id)
@@ -72,6 +77,16 @@ async function trial(url: string, size: number, active: number, hz: number) {
     await waitUntil(() => components.length === active)
     for (let i = 0; i < active; i++) clients[i].send(JSON.stringify({ type: "drag.start", node: components[i] } satisfies Request))
     await waitUntil(() => drags.size === active)
+    function transmit(drag: { node: string; id: string; owner: number }, position: Point) {
+      const payload = JSON.stringify({ type: "drag.preview", node: drag.node, id: drag.id, position } satisfies Request)
+      if (position.x >= 0) {
+        incoming += Buffer.byteLength(payload)
+        sent.set(drag.id + ":" + position.x, { recipients: new Set(), y: position.y, time: now() })
+      }
+      clients[drag.owner].send(payload)
+    }
+    if (interval !== undefined)
+      for (const drag of drags.values()) throttles.set(drag.id, new PreviewThrottle((p) => transmit(drag, p), interval))
     async function move(seconds: number, warming: boolean) {
       const start = now(),
         end = start + seconds * 1000
@@ -90,19 +105,18 @@ async function trial(url: string, size: number, active: number, hz: number) {
         for (const drag of drags.values()) {
           const position = { x: (warming ? -200 : 0) + 180 * t, y: drag.owner * 150 + Math.round(45 * Math.sin(t * 2 * Math.PI)) }
           drag.position = position
-          const payload = JSON.stringify({ type: "drag.preview", node: drag.node, id: drag.id, position } satisfies Request)
-          if (!warming) {
-            incoming += Buffer.byteLength(payload)
-            sent.set(drag.id + ":" + position.x, { recipients: new Set(), y: position.y, time: now() })
-          }
-          clients[drag.owner].send(payload)
+          if (!warming) generated++
+          if (interval === undefined) transmit(drag, position)
+          else throttles.get(drag.id)!.push(position)
         }
         slot++
       }
       return (now() - start) / 1000
     }
     await move(warmup, true)
+    for (const throttle of throttles.values()) throttle.cancel()
     const elapsed = await move(duration, false)
+    for (const throttle of throttles.values()) throttle.cancel()
     for (const { owner, id, node, position } of drags.values())
       clients[owner].send(JSON.stringify({ type: "drag.end", id, node, position } satisfies Request))
     await waitUntil(() => commits.size === size * active)
@@ -112,6 +126,10 @@ async function trial(url: string, size: number, active: number, hz: number) {
       active,
       hz,
       elapsed,
+      interval,
+      generated,
+      inputHz: round(generated / active / elapsed),
+      suppressed: generated - sent.size,
       actualHz: round(sent.size / active / elapsed),
       sent: sent.size,
       expected,
@@ -119,11 +137,13 @@ async function trial(url: string, size: number, active: number, hz: number) {
       deliveriesPerSec: round(latency.length / elapsed),
       incoming,
       outgoing,
-      ...latencyStats(latency),
+      ...stats(latency),
+      gaps: stats(gaps),
       correct,
     }
-    return { result, latency }
+    return { result, latency, gaps }
   } finally {
+    for (const throttle of throttles.values()) throttle.cancel()
     await Promise.all(
       clients.map(async (ws) => {
         if (ws.readyState === WebSocket.CLOSED) return
@@ -152,43 +172,59 @@ try {
     [10, 3],
   ]) {
     for (const hz of [60, 120]) {
-      const samples: number[] = []
-      let elapsed = 0,
-        sent = 0,
-        incoming = 0,
-        outgoing = 0,
-        correct = true
-      for (let n = 1; n <= trials; n++) {
-        const run = await trial("ws://127.0.0.1:" + addr.port + "/socket", size, active, hz)
-        const r = run.result
-        runs.push({ trial: n, ...r })
-        elapsed += r.elapsed
-        sent += r.sent
-        incoming += r.incoming
-        outgoing += r.outgoing
-        correct &&= r.correct
-        for (const sample of run.latency) samples.push(sample)
+      let baseline = 0
+      for (const interval of compare ? intervals : [undefined]) {
+        const samples: number[] = [],
+          gaps: number[] = []
+        let generated = 0
+        let elapsed = 0,
+          sent = 0,
+          incoming = 0,
+          outgoing = 0,
+          correct = true
+        for (let n = 1; n <= trials; n++) {
+          const run = await trial("ws://127.0.0.1:" + addr.port + "/socket", size, active, hz, interval)
+          const r = run.result
+          runs.push({ trial: n, ...r })
+          generated += r.generated
+          for (const gap of run.gaps) gaps.push(gap)
+          elapsed += r.elapsed
+          sent += r.sent
+          incoming += r.incoming
+          outgoing += r.outgoing
+          correct &&= r.correct
+          for (const sample of run.latency) samples.push(sample)
+        }
+        const expected = sent * (size - 1)
+        if (!baseline) baseline = sent
+        const gap = stats(gaps)
+        summary.push({
+          interval,
+          generated,
+          inputHz: round(generated / elapsed / active),
+          suppressed: generated - sent,
+          reductionPct: round(100 * (1 - sent / baseline)),
+          gapMean: gap.meanMs,
+          gapP95: gap.p95Ms,
+          size,
+          active,
+          hz,
+          actualHz: round(sent / elapsed / active),
+          sent,
+          expected,
+          received: samples.length,
+          deliveriesPerSec: round(samples.length / elapsed),
+          incoming,
+          outgoing,
+          ...stats(samples),
+          correct,
+        })
       }
-      const expected = sent * (size - 1)
-      summary.push({
-        size,
-        active,
-        hz,
-        actualHz: round(sent / elapsed / active),
-        sent,
-        expected,
-        received: samples.length,
-        deliveriesPerSec: round(samples.length / elapsed),
-        incoming,
-        outgoing,
-        ...latencyStats(samples),
-        correct,
-      })
       console.log("Completed", size, "clients,", active, "dragging at", hz, "Hz")
     }
   }
   console.table(summary)
-  await save("server", { duration, warmup, summary, runs })
+  await save(compare ? "comparison" : "server", { duration, warmup, summary, runs })
   if (summary.some((row) => !row.correct || row.expected !== row.received || !row.sent)) process.exitCode = 1
 } finally {
   wss.close()

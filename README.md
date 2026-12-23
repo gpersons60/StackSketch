@@ -38,7 +38,11 @@ Open http://127.0.0.1:5173 in your browser. Copy the room link into another tab.
 
 ## WebSocket benchmarks
 
-Run `npm run bench:server` for the local room matrix and `npm run bench:browser` for a two-context Playwright drag. Both start isolated servers and write ignored JSON files under `benchmarks/results/`. See the [Milestone 4A baseline](benchmarks/BASELINE.md) for browser setup, trial settings, measured results and limitations.
+- `npm run bench:server` runs the original raw WebSocket workload. It bypasses the client throttle.
+- `npm run bench:compare` runs the same room matrix through the production preview throttle at 0, 16, 33 and 50 ms.
+- `npm run bench:browser` builds and measures the default interval in Chromium. `npm run bench:browser:compare` builds all four variants and measures Firefox followed by Chromium. Set `ENGINE=firefox` or `ENGINE=chromium` to run one engine.
+
+Run jobs separately. Each uses isolated local servers and writes ignored JSON under `benchmarks/results/`. See the [4A baseline](benchmarks/BASELINE.md) and [4B comparison and 4C decision](benchmarks/THROTTLING.md) for setup, results and limitations.
 
 ## Decisions and progress
 
@@ -54,4 +58,12 @@ A room snapshot includes all components, connections, labels, label revisions, c
 
 Only local development is supported. Guests have generated names. No accounts, database or deployment. Rooms expire 30 minutes after the last participant leaves or when the process stops. Idle grabs expire after 15 seconds. The build produces frontend assets only.
 
-Milestones 1, 2, 3A, 3B and 4A are complete. Movement previews remain unthrottled. Interval comparisons and live cursors are future work. Keep explanations brief during development and save deeper walkthroughs for interview prep.
+## Milestone 4 complete
+
+**The production default is 33 ms between movement previews.** Local dragging follows every pointer move. Once ownership is granted, the first preview goes out immediately. The client keeps only the latest pending position. Release cancels any queued preview and sends the exact drop as soon as ownership is available.
+
+At roughly 60 moves per second, 33 ms cut preview counts by 49.3% in Firefox and 50.4% in Chromium. The 16 ms interval saved only 0.3–3.0%. The 50 ms interval saved 66.1–66.9% but pushed the 95th percentile gap between observer updates above 51 ms, compared with under 37 ms at 33 ms. Delivery latency measures how quickly a sent preview arrives. Update gaps measure how often observers receive fresh positions.
+
+Informal local Firefox testing found no noticeable loss of movement smoothness at 33 ms. See the [4C decision](benchmarks/THROTTLING.md#milestone-4c-decision) for the evidence and limitations. Alternative intervals remain available in benchmark builds only.
+
+Live cursors remain future work.
