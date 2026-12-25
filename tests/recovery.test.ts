@@ -12,7 +12,7 @@ const snapshot: Extract<Update, { type: "room.snapshot" }> = {
   connections: [{ id: "edge", source: "a", target: "b", label: "SQL", labelRevision: 0 }],
 }
 
-function setup(t: TestContext) {
+function setup(t: TestContext, origin = "http://localhost") {
   t.mock.timers.enable({ apis: ["setTimeout"] })
   t.mock.method(Math, "random", () => 0.5)
   const sockets: Socket[] = []
@@ -23,7 +23,7 @@ function setup(t: TestContext) {
     onopen: (() => void) | null = null
     onmessage: ((event: { data: string }) => void) | null = null
     onclose: ((event: { code: number }) => void) | null = null
-    constructor() {
+    constructor(public url: string) {
       sockets.push(this)
     }
     send(data: string) {
@@ -40,7 +40,7 @@ function setup(t: TestContext) {
     }
   }
   const original = globalThis.WebSocket
-  Object.defineProperty(globalThis, "location", { value: { origin: "http://localhost" }, configurable: true })
+  Object.defineProperty(globalThis, "location", { value: { origin }, configurable: true })
   globalThis.WebSocket = Socket as unknown as typeof WebSocket
   const client = new Session("room", "Guest", () => {})
   t.after(() => {
@@ -172,3 +172,13 @@ test("snapshot replaces graph, reconciles draft revisions and never resends inte
   client.save("a", 1)
   assert.deepEqual(current.sent.at(-1), { type: "component.rename", node: "a", label: "Mine", expectedRevision: 1 })
 })
+
+for (const [origin, expected] of [
+  ["http://localhost:5173", "ws://localhost:5173/socket"],
+  ["https://board.example", "wss://board.example/socket"],
+]) {
+  test("WebSocket URL follows " + origin, (t) => {
+    const { sockets } = setup(t, origin)
+    assert.equal(sockets[0].url, expected)
+  })
+}

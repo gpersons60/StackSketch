@@ -18,16 +18,61 @@ Double-click an arrow or its label to edit it. Connection labels use the same re
 
 Select a card or arrow and choose its delete action, or press Delete or Backspace outside an input. Review the item and confirm or cancel. Component confirmations show the live number of connections to be removed. The server checks that count again and refuses deletion during a drag.
 
-## Run locally
+## Development
 
-Use Node.js 24 and npm. From the extracted stacksketch directory run these commands.
+Use Node.js 24.24.0 LTS (pinned in `.node-version`) and npm. From the repository root run these commands.
 
 ```sh
 npm ci
 npm run dev
 ```
 
-Open http://127.0.0.1:5173 in your browser. Copy the room link into another tab. Opening the base URL again creates an independent room. The server only listens on your own computer.
+Open http://127.0.0.1:5173 in your browser. Copy the room link into another tab. Opening the base URL again creates an independent room. The development server runs Vite middleware and listens on loopback only.
+
+## Production configuration — Milestone 6A
+
+One Node.js process serves the compiled React app and the existing WebSocket handler on the same port. The frontend derives `/socket` from the page origin. HTTP uses WS and HTTPS uses WSS. Room IDs stay in the URL fragment and are sent through the join message.
+
+### Test production locally
+
+```sh
+npm ci --include=dev
+npm run build
+PORT=10000 npm start
+```
+
+Open <http://127.0.0.1:10000/>. Check `curl -i http://127.0.0.1:10000/health` for HTTP 200 and `ok`. In another terminal run `STACKSKETCH_URL=http://127.0.0.1:10000 ENGINE=firefox npm run browser` with the corresponding Playwright browser installed. Production listens on all interfaces (`0.0.0.0`) and defaults to port 10000. Use loopback for local testing.
+
+The build type-checks the project and emits a Vite manifest. At startup `production.ts` reads the HTML and its manifest-listed JS and CSS into memory before listening. Only these exact URLs and `/health` are served. HTML must revalidate, hashed files cache for a year, and unknown paths return 404. New asset types or dynamic chunks will need explicit serving support.
+
+[Node's built-in TypeScript support](https://nodejs.org/docs/latest-v24.x/api/typescript.html) runs the server's erasable TypeScript directly. Keep `production.ts`, `rooms.ts`, `src/protocol.ts`, package files, runtime dependencies and the complete `dist/` including `.vite/manifest.json` together. The production entry point uses Node built-ins and `ws`. Vite, TypeScript and tsx are development/build tools only. SIGTERM and SIGINT stop new connections, close WebSockets and allow five seconds before forcing remaining connections closed.
+
+### Manual Render setup
+
+Once the deployment changes are on GitHub's `main` branch, select **New → Web Service** in Render, connect GitHub and select the StackSketch repository. Use a single [Render web service](https://render.com/docs/web-services) with these settings.
+
+| Setting | Value |
+|---|---|
+| Name | `stacksketch` or an available unique name |
+| Branch | `main` |
+| Root directory | Leave blank (repository root) |
+| Runtime | Node (native Node.js) |
+| Instance type | Free, one instance |
+| Build command | `npm ci --include=dev && npm run build` |
+| Start command | `npm start` |
+| Environment | Set `NODE_ENV=production`. Leave `PORT` and `RENDER` to Render. Leave `NODE_VERSION` unset so [the version file](https://render.com/docs/node-version) applies. No secrets required. |
+| Health check path | `/health` |
+| Auto-Deploy | [On Commit](https://render.com/docs/deploys) for the linked GitHub branch |
+
+No separate static site, database, disk or additional service is needed. When ready to deploy, create the service and check the build and startup logs. Open the assigned HTTPS URL, verify [health](https://render.com/docs/health-checks) and check the browser Network panel for a [secure WebSocket](https://render.com/docs/websocket) at `/socket`. Copy the complete hash link into a second window and test a shared move, rename and reconnect.
+
+### Public demo limits
+
+- Production checks the browser Origin against the request host and port. Render requires an HTTPS origin. Missing or mismatched origins receive 403. This helps prevent cross-site browser access. Non-browser clients can forge an origin. Anyone with a room link can edit the diagram. Do not enter sensitive data.
+- The process admits up to 100 WebSockets including pending joins, 50 retained rooms and 32 participants per room. These caps bound socket, room and broadcast costs while accommodating the 25-person benchmark scenario. Excess upgrades receive 503. Room and participant capacity failures close with retryable code 1013.
+- Each room allows 100 components including the initial server and 200 directed connections. This bounds snapshots, placement work and graph state. Further creates are ignored at capacity without a UI warning. Clients can delete items to free space.
+- The existing 2 KiB inbound message limit, validation, heartbeat and ownership checks remain in place. A client more than 1 MiB behind on outbound data is disconnected before the next send to limit buffering. These are demo guardrails, not authentication or comprehensive abuse protection.
+- Keep one instance. Room state is private to its process. Empty rooms expire after 30 minutes. Restarting, redeploying or spinning down loses **all** rooms. [Render Free](https://render.com/docs/free) can spin down after 15 minutes without incoming HTTP requests or WebSocket messages. A cold start can take about a minute. Reconnection reloads whatever state still exists.
 
 ## Verify
 
@@ -70,7 +115,7 @@ Each component and connection starts at label revision zero. Drafts stay in the 
 
 A room snapshot includes all components, connections, labels, label revisions, committed positions and active drags. Creation, deletion and drag events update individual components thereafter. The first valid requester gets temporary ownership of that component. Each drag has its own ID and idle timer. The server rejects deletion during a drag and ignores stale drops. The server relays previews and commits the final drop separately so unfinished gestures can be cancelled. A client that disconnects pauses editing and rejoins with a new snapshot.
 
-Only local development is supported. Guests have generated names. No accounts, database or deployment. Rooms expire 30 minutes after the last participant leaves or when the process stops. Idle grabs expire after 15 seconds. The build produces frontend assets only.
+Guests have generated names. Idle grabs expire after 15 seconds. Production configuration is complete. External deployment and verification on Render remain pending.
 
 ## Milestone 4 complete
 
