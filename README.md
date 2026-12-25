@@ -1,37 +1,66 @@
 # StackSketch
 
-A collaborative architecture whiteboard. Rooms support independent Server, Database, Client and Queue components. New rooms start with one Server. Use the bottom toolbar to add components. Only the creator gets a selected name field after server acceptance. Type to replace the default or press Escape to keep it. Names wrap to two lines before truncation.
+[Open the live demo](https://stacksketch-production.up.railway.app/) · [View the benchmarks](benchmarks/THROTTLING.md) · [Run locally](#development)
 
-## Edit component labels
+StackSketch is a real-time architecture whiteboard. Share a room link to sketch how clients, servers, queues and databases communicate. Teammates can move different components at the same time and label the connections between them.
 
-Double-click a name to edit it. Press Enter or click elsewhere inside StackSketch to save a valid label. Switching tabs or applications and minimising the window preserve the draft. The editor listens for in-app clicks because input blur can also occur when the window loses focus. Escape discards the draft. Labels start with the component type and must contain 1–40 Unicode code points after trimming. Hover over a truncated name to see it in full. Drag using the icon or the rest of the card.
+**Built with** TypeScript, React, React Flow, Node.js, WebSockets (`ws`) and Vite. The live demo runs on Railway.
 
-If another participant saves first, the accepted rename immediately shows a warning with their latest label. Your draft and caret stay in place. Press Enter to replace that name or Escape to keep it. Clicking elsewhere leaves a conflict unresolved. Confirmation uses the displayed revision so another intervening rename can still be rejected. Deleting the component closes its editor, discards its draft and briefly notifies the editor.
+## Try it in two windows
 
-## Connect components
+1. Open the demo, click **Copy link** and paste the full link into another window. Both windows should show **2 online**. Opening the base URL creates a separate room.
+2. Add a database. Choose **Connect**, select the server and then the database, and label the connection `SQL`.
+3. Drag the database in one window and watch the arrow follow it in the other.
+4. To try a conflicting edit, start renaming the same component in both windows. Save one name first. The other window shows the accepted name and keeps your draft.
 
-Choose **Connect**, click a source and then a destination. Review From and To, swap direction if needed, and optionally enter a label such as HTTP or SQL. Press Enter or **Create** to send one request. Escape or **Cancel** discards the local draft. If either endpoint disappears the form closes.
+Anyone with the room link can edit. Use sample data only. Rooms live in memory and disappear after 30 minutes empty or when the process stops.
 
-Double-click an arrow or its label to edit it. Connection labels use the same revision checks and 40-character limit as names. Save an empty label to clear it.
+## How collaboration works
 
-## Delete a component or connection
+| Situation | Server and client behaviour |
+| --- | --- |
+| A participant joins | The server sends a full room snapshot. Subsequent edits travel as individual events. |
+| Two people grab the same component | The server grants the first request temporary ownership. Other components remain available. |
+| Two people rename the same item | The server checks the label revision on save. A stale save returns the current label so the author can resolve the conflict. |
+| A participant disconnects | The client pauses editing, retries with exponential backoff and jitter, and replaces local state with a fresh snapshot before resuming. |
 
-Select a card or arrow and choose its delete action, or press Delete or Backspace outside an input. Review the item and confirm or cancel. Component confirmations show the live number of connections to be removed. The server checks that count again and refuses deletion during a drag.
+### Reducing WebSocket traffic during drags
+
+Local movement follows every pointer event. The client sends the first preview immediately after the server grants ownership, then keeps only the latest pending position. Releasing the pointer cancels any queued preview and sends the exact final position.
+
+In [local browser benchmarks](benchmarks/THROTTLING.md) at roughly 60 moves per second, a **33 ms** preview interval reduced preview message counts by **49.3% in Firefox** and **50.4% in Chromium** relative to the number of input moves. The 95th percentile gap between updates stayed below 37 ms in both browsers. At 50 ms, the gap exceeded 51 ms. These measurements cover local message delivery and exclude internet latency and rendering time.
 
 ## Development
 
-Use Node.js 24.24.0 LTS (pinned in `.node-version`) and npm. From the repository root run these commands.
+Use Node.js 24.24.0 (pinned in `.node-version`) and npm. From the repository root run
 
 ```sh
 npm ci
 npm run dev
 ```
 
-Open http://127.0.0.1:5173 in your browser. Copy the room link into another tab. Opening the base URL again creates an independent room. The development server runs Vite middleware and listens on loopback only.
+Open <http://127.0.0.1:5173/>. The development server runs Vite middleware and listens on loopback only.
 
-## Production configuration — Milestone 6A
+## Testing
 
-One Node.js process serves the compiled React app and the existing WebSocket handler on the same port. The frontend derives `/socket` from the page origin. HTTP uses WS and HTTPS uses WSS. Room IDs stay in the URL fragment and are sent through the join message.
+- Run `npm test` for room, drag preview, recovery and production server tests. Run `npm run build` to type-check and bundle the frontend.
+- With the dev server running, run `npm run browser` in another terminal. Set CHROME_PATH to the Chrome or Chromium executable if it differs from /usr/bin/chromium. On macOS with Chrome installed, use `CHROME_PATH="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" npm run browser`.
+- With the corresponding Playwright engines installed, run `ENGINE=firefox npm run browser` and `ENGINE=webkit npm run browser`. Check Safari separately for long-label contrast and window switching.
+- Drag different components simultaneously in two windows. Close one mid-drag and drop the other. Reload to verify that only the finished move was saved. A separate room should see neither edit.
+
+## WebSocket benchmarks
+
+- `npm run bench:server` runs the original raw WebSocket workload. It bypasses the client throttle.
+- `npm run bench:compare` runs the same room matrix through the production preview throttle at 0, 16, 33 and 50 ms.
+- `npm run bench:browser` builds and measures the default interval in Chromium. `npm run bench:browser:compare` builds all four variants and measures Firefox followed by Chromium. Set `ENGINE=firefox` or `ENGINE=chromium` to run one engine.
+
+Run jobs separately. Each uses isolated local servers and writes ignored JSON under `benchmarks/results/`. See the [baseline](benchmarks/BASELINE.md) and [interval comparison](benchmarks/THROTTLING.md) for setup, results and limitations.
+
+## Deployment
+
+The [Railway demo](https://stacksketch-production.up.railway.app/) serves the frontend and WebSockets from one Node.js process. The [health endpoint](https://stacksketch-production.up.railway.app/health) returns `ok`. Keep one replica because each process owns its room state.
+
+The frontend derives `/socket` from the page origin. HTTP uses WS and HTTPS uses WSS. Room IDs stay in the URL fragment and are sent through the join message.
 
 ### Test production locally
 
@@ -47,9 +76,20 @@ The build type-checks the project and emits a Vite manifest. At startup `product
 
 [Node's built-in TypeScript support](https://nodejs.org/docs/latest-v24.x/api/typescript.html) runs the server's erasable TypeScript directly. Keep `production.ts`, `rooms.ts`, `src/protocol.ts`, package files, runtime dependencies and the complete `dist/` including `.vite/manifest.json` together. The production entry point uses Node built-ins and `ws`. Vite, TypeScript and tsx are development/build tools only. SIGTERM and SIGINT stop new connections, close WebSockets and allow five seconds before forcing remaining connections closed.
 
+### Public demo limits
+
+- Production checks the browser Origin against the request host and port. When the `RENDER` environment variable is set, the check also requires HTTPS. Missing or mismatched origins receive 403. This helps prevent cross-site browser access. Non-browser clients can forge an origin. Anyone with a room link can edit the diagram. Do not enter sensitive data.
+- The process admits up to 100 WebSockets including pending joins, 50 retained rooms and 32 participants per room. These caps bound socket, room and broadcast costs while accommodating the 25-person benchmark scenario. Excess upgrades receive 503. Room and participant capacity failures close with retryable code 1013.
+- Each room allows 100 components including the initial server and 200 directed connections. This bounds snapshots, placement work and graph state. Further creates are ignored at capacity without a UI warning. Clients can delete items to free space.
+- The existing 2 KiB inbound message limit, validation, heartbeat and ownership checks remain in place. A client more than 1 MiB behind on outbound data is disconnected before the next send to limit buffering. These are demo guardrails, not authentication or comprehensive abuse protection.
+- Keep one instance. Room state is private to its process. Empty rooms expire after 30 minutes. Restarting, redeploying or spinning down loses **all** rooms. Reconnection reloads whatever state still exists.
+
+<details>
+<summary>Alternative deployment on Render</summary>
+
 ### Manual Render setup
 
-Once the deployment changes are on GitHub's `main` branch, select **New → Web Service** in Render, connect GitHub and select the StackSketch repository. Use a single [Render web service](https://render.com/docs/web-services) with these settings.
+Select **New → Web Service** in Render, connect GitHub and select the StackSketch repository. Use a single [Render web service](https://render.com/docs/web-services) with these settings.
 
 | Setting | Value |
 |---|---|
@@ -66,22 +106,27 @@ Once the deployment changes are on GitHub's `main` branch, select **New → Web 
 
 No separate static site, database, disk or additional service is needed. When ready to deploy, create the service and check the build and startup logs. Open the assigned HTTPS URL, verify [health](https://render.com/docs/health-checks) and check the browser Network panel for a [secure WebSocket](https://render.com/docs/websocket) at `/socket`. Copy the complete hash link into a second window and test a shared move, rename and reconnect.
 
-### Public demo limits
+</details>
 
-- Production checks the browser Origin against the request host and port. Render requires an HTTPS origin. Missing or mismatched origins receive 403. This helps prevent cross-site browser access. Non-browser clients can forge an origin. Anyone with a room link can edit the diagram. Do not enter sensitive data.
-- The process admits up to 100 WebSockets including pending joins, 50 retained rooms and 32 participants per room. These caps bound socket, room and broadcast costs while accommodating the 25-person benchmark scenario. Excess upgrades receive 503. Room and participant capacity failures close with retryable code 1013.
-- Each room allows 100 components including the initial server and 200 directed connections. This bounds snapshots, placement work and graph state. Further creates are ignored at capacity without a UI warning. Clients can delete items to free space.
-- The existing 2 KiB inbound message limit, validation, heartbeat and ownership checks remain in place. A client more than 1 MiB behind on outbound data is disconnected before the next send to limit buffering. These are demo guardrails, not authentication or comprehensive abuse protection.
-- Keep one instance. Room state is private to its process. Empty rooms expire after 30 minutes. Restarting, redeploying or spinning down loses **all** rooms. [Render Free](https://render.com/docs/free) can spin down after 15 minutes without incoming HTTP requests or WebSocket messages. A cold start can take about a minute. Reconnection reloads whatever state still exists.
+## Implementation details
 
-## Verify
+<details>
+<summary>Graph state, connection routing and edit validation</summary>
 
-- Run `npm test` for WebSocket integration and quick-drop tests. Run `npm run build` to type-check and bundle the frontend.
-- With the dev server running, run `npm run browser` in another terminal. Set CHROME_PATH to the Chrome or Chromium executable if it differs from /usr/bin/chromium. On macOS with Chrome installed, use `CHROME_PATH="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" npm run browser`.
-- With the corresponding Playwright engines installed, run `ENGINE=firefox npm run browser` and `ENGINE=webkit npm run browser`. Check Safari separately for long-label contrast and window switching.
-- Drag different components simultaneously in two windows. Close one mid-drag and drop the other. Reload to verify that only the finished move was saved. A separate room should see neither edit.
+React Flow handles the viewport. The client converts pointer events to canvas coordinates. Each tab has one WebSocket connection. Node.js and ws route events only to peers in the same room. Each room holds a map keyed by server-generated component UUIDs. The toolbar requests placement near the viewport center in canvas coordinates. The server searches outward for space clear of committed positions and previews. On crowded or zoomed-in canvases, pan or zoom out to find new components. Manual moves can overlap.
 
-## Connection recovery — Milestone 5 complete
+Each room is a directed graph. Separate maps store components and connections by server-generated UUID. A connection references a source and target in the same room. The server rejects missing endpoints, self-links and repeated ordered pairs. The reverse direction is independent. A creation request carries the last connection deletion version seen by its client. The server checks that version against the last deletion of this pair to reject delayed creates without blocking other pairs.
+
+Removing a connection leaves both endpoints intact. Removing a component also removes all incident connections in one operation. Clients apply the same cleanup on the component deletion event. The client intersects each path with the card boundaries using local preview positions. Reverse arrows use separate lanes. React Flow handles zoom and pan without transmitting geometry. Labels are placed in connection UUID order. Each tries the midpoint first, then staggered positions and offsets to avoid cards and earlier labels with a small gap. Estimated widths keep movement independent of DOM measurements. Crowded diagrams may still have crossings or overlaps. Placement and Fit View reserve room for the bottom toolbar.
+
+Each component and connection starts at label revision zero. Drafts stay in the browser. A save sends the proposed label and the revision captured when editing began. The server validates the label and compares revisions before applying the change. Only a changed label advances the revision and triggers a room-wide rename event. A stale save returns the accepted label and revision only to the sender. This prevents silent overwrites without locking a component while someone types. Movement and edits to other components leave the revision alone.
+
+A room snapshot includes all components, connections, labels, label revisions, committed positions and active drags. Creation, deletion and drag events update individual components thereafter. The first valid requester gets temporary ownership of that component. Each drag has its own ID and idle timer. The server rejects deletion during a drag and ignores stale drops. The server relays previews and commits the final drop separately so unfinished gestures can be cancelled. A client that disconnects pauses editing and rejoins with a new snapshot.
+
+</details>
+
+<details>
+<summary>Connection recovery and interrupted edits</summary>
 
 The header shows **Connecting…** during initial room entry, the participant count after synchronisation, and **Reconnecting…** during recovery. The last confirmed diagram stays visible but editing is disabled until a fresh room snapshot arrives. Opening a socket alone does not enable edits or reset retries.
 
@@ -95,34 +140,25 @@ Label drafts remain read-only in the current tab while disconnected. After rejoi
 
 The server retains its 15-second heartbeat and drag lease. Silent network failures can take time to detect, and an interrupted operation may already have reached the server. There is no offline editing or durable storage. A server restart or room expiry starts a fresh diagram.
 
-## WebSocket benchmarks
+</details>
 
-- `npm run bench:server` runs the original raw WebSocket workload. It bypasses the client throttle.
-- `npm run bench:compare` runs the same room matrix through the production preview throttle at 0, 16, 33 and 50 ms.
-- `npm run bench:browser` builds and measures the default interval in Chromium. `npm run bench:browser:compare` builds all four variants and measures Firefox followed by Chromium. Set `ENGINE=firefox` or `ENGINE=chromium` to run one engine.
+<details>
+<summary>Editing controls</summary>
 
-Run jobs separately. Each uses isolated local servers and writes ignored JSON under `benchmarks/results/`. See the [4A baseline](benchmarks/BASELINE.md) and [4B comparison and 4C decision](benchmarks/THROTTLING.md) for setup, results and limitations.
+### Edit component labels
 
-## Decisions and progress
+Double-click a name to edit it. Press Enter or click elsewhere inside StackSketch to save a valid label. Switching tabs or applications and minimising the window preserve the draft. The editor listens for in-app clicks because input blur can also occur when the window loses focus. Escape discards the draft. Labels start with the component type and must contain 1–40 Unicode code points after trimming. Hover over a truncated name to see it in full. Drag using the icon or the rest of the card.
 
-React Flow handles the viewport. The client converts pointer events to canvas coordinates. Each tab has one WebSocket connection. Node.js and ws route events only to peers in the same room. Each room holds a map keyed by server-generated component UUIDs. The toolbar requests placement near the viewport center in canvas coordinates. The server searches outward for space clear of committed positions and previews. On crowded or zoomed-in canvases, pan or zoom out to find new components. Manual moves can overlap.
+If another participant saves first, the accepted rename immediately shows a warning with their latest label. Your draft and caret stay in place. Press Enter to replace that name or Escape to keep it. Clicking elsewhere leaves a conflict unresolved. Confirmation uses the displayed revision so another intervening rename can still be rejected. Deleting the component closes its editor, discards its draft and briefly notifies the editor.
 
-Each room is a directed graph. Separate maps store components and connections by server-generated UUID. A connection references a source and target in the same room. The server rejects missing endpoints, self-links and repeated ordered pairs. The reverse direction is independent. A creation request carries the last connection deletion version seen by its client. The server checks that version against the last deletion of this pair to reject delayed creates without blocking other pairs.
+### Connect components
 
-Removing a connection leaves both endpoints intact. Removing a component also removes all incident connections in one operation. Clients apply the same cleanup on the component deletion event. The client intersects each path with the card boundaries using local preview positions. Reverse arrows use separate lanes. React Flow handles zoom and pan without transmitting geometry. Labels are placed in connection UUID order. Each tries the midpoint first, then staggered positions and offsets to avoid cards and earlier labels with a small gap. Estimated widths keep movement independent of DOM measurements. Crowded diagrams may still have crossings or overlaps. Placement and Fit View reserve room for the bottom toolbar.
+Choose **Connect**, click a source and then a destination. Review From and To, swap direction if needed, and optionally enter a label such as HTTP or SQL. Press Enter or **Create** to send one request. Escape or **Cancel** discards the local draft. If either endpoint disappears the form closes.
 
-Each component and connection starts at label revision zero. Drafts stay in the browser. A save sends the proposed label and the revision captured when editing began. The server validates the label and compares revisions before applying the change. Only a changed label advances the revision and triggers a room-wide rename event. A stale save returns the accepted label and revision only to the sender. This prevents silent overwrites without locking a component while someone types. Movement and edits to other components leave the revision alone.
+Double-click an arrow or its label to edit it. Connection labels use the same revision checks and 40-character limit as names. Save an empty label to clear it.
 
-A room snapshot includes all components, connections, labels, label revisions, committed positions and active drags. Creation, deletion and drag events update individual components thereafter. The first valid requester gets temporary ownership of that component. Each drag has its own ID and idle timer. The server rejects deletion during a drag and ignores stale drops. The server relays previews and commits the final drop separately so unfinished gestures can be cancelled. A client that disconnects pauses editing and rejoins with a new snapshot.
+### Delete a component or connection
 
-Guests have generated names. Idle grabs expire after 15 seconds. Production configuration is complete. External deployment and verification on Render remain pending.
+Select a card or arrow and choose its delete action, or press Delete or Backspace outside an input. Review the item and confirm or cancel. Component confirmations show the live number of connections to be removed. The server checks that count again and refuses deletion during a drag.
 
-## Milestone 4 complete
-
-**The production default is 33 ms between movement previews.** Local dragging follows every pointer move. Once ownership is granted, the first preview goes out immediately. The client keeps only the latest pending position. Release cancels any queued preview and sends the exact drop as soon as ownership is available.
-
-At roughly 60 moves per second, 33 ms cut preview counts by 49.3% in Firefox and 50.4% in Chromium. The 16 ms interval saved only 0.3–3.0%. The 50 ms interval saved 66.1–66.9% but pushed the 95th percentile gap between observer updates above 51 ms, compared with under 37 ms at 33 ms. Delivery latency measures how quickly a sent preview arrives. Update gaps measure how often observers receive fresh positions.
-
-Informal local Firefox testing found no noticeable loss of movement smoothness at 33 ms. See the [4C decision](benchmarks/THROTTLING.md#milestone-4c-decision) for the evidence and limitations. Alternative intervals remain available in benchmark builds only.
-
-Live cursors remain future work.
+</details>
