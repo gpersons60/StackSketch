@@ -11,12 +11,17 @@ type Room = {
   timers: Map<string, NodeJS.Timeout>
   cleanup?: NodeJS.Timeout
 }
+function write(socket: WebSocket, data: string) {
+  if (socket.readyState !== WebSocket.OPEN) return
+  if (socket.bufferedAmount > 1024 * 1024) socket.terminate()
+  else socket.send(data)
+}
 function send(socket: WebSocket, event: Update) {
-  if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(event))
+  write(socket, JSON.stringify(event))
 }
 function publish(room: Room, event: Update, except?: WebSocket) {
   const data = JSON.stringify(event)
-  for (const client of room.members.keys()) if (client !== except && client.readyState === WebSocket.OPEN) client.send(data)
+  for (const client of room.members.keys()) if (client !== except) write(client, data)
 }
 function validPoint(p: Point) {
   return Number.isFinite(p?.x) && Number.isFinite(p?.y) && Math.abs(p.x) <= 1e7 && Math.abs(p.y) <= 1e7
@@ -47,9 +52,24 @@ function finish(room: Room, component: Component, position?: Point) {
   if (position) component.position = position
   publish(room, { type: position ? "drag.committed" : "drag.cancelled", node, id, position: component.position })
 }
-export function attach(server: Server, lease = 15000) {
+export const limits = { sockets: 100, rooms: 50, members: 32, components: 100, connections: 200 }
+
+export function attach(server: Server, { lease = 15000, production = false } = {}) {
   const rooms = new Map<string, Room>()
-  const wss = new WebSocketServer({ server, path: "/socket", maxPayload: 2048 })
+  const wss: WebSocketServer = new WebSocketServer({
+    server,
+    path: "/socket",
+    maxPayload: 2048,
+    verifyClient: production
+      ? ({ req }, done) => {
+          const { host, origin } = req.headers
+          const sameHost = origin === "https://" + host || (!process.env.RENDER && origin === "http://" + host)
+          if (!host || !sameHost) return done(false, 403)
+          if (wss.clients.size >= limits.sockets) return done(false, 503)
+          done(true)
+        }
+      : undefined,
+  })
   const waiting = new Set<WebSocket>()
   const timer = setInterval(() => {
     for (const socket of wss.clients) {
@@ -61,7 +81,15 @@ export function attach(server: Server, lease = 15000) {
       socket.ping()
     }
   }, 15000)
-  wss.on("close", () => clearInterval(timer))
+  wss.on("close", () => {
+    clearInterval(timer)
+    for (const room of rooms.values()) {
+      clearTimeout(room.cleanup)
+      for (const expiry of room.timers.values()) clearTimeout(expiry)
+    }
+    rooms.clear()
+    waiting.clear()
+  })
   wss.on("connection", (socket) => {
     let room: Room | undefined,
       key = ""
@@ -70,6 +98,7 @@ export function attach(server: Server, lease = 15000) {
     socket.on("pong", () => waiting.delete(socket))
     socket.on("error", () => socket.terminate())
     socket.on("message", (raw, binary) => {
+      if (socket.readyState !== WebSocket.OPEN) return
       let m
       try {
         m = JSON.parse(raw.toString())
@@ -89,7 +118,10 @@ export function attach(server: Server, lease = 15000) {
           return socket.close(1008)
         clearTimeout(timeout)
         key = m.room
-        room = rooms.get(key)
+        const existing = rooms.get(key)
+        if (production && (existing ? existing.members.size >= limits.members : rooms.size >= limits.rooms))
+          return socket.close(1013, "Capacity reached")
+        room = existing
         if (!room) {
           room = {
             deletionVersion: 0,
@@ -118,9 +150,11 @@ export function attach(server: Server, lease = 15000) {
       }
       if (m.type === "component.create") {
         if (!kinds.includes(m.kind) || !validPoint(m.position)) return socket.close(1008)
+        if (production && room.components.size >= limits.components) return
         return publish(room, { type: "component.created", author: id, component: create(room, m.kind, m.position) })
       }
       if (m.type === "connection.create") {
+        if (production && room.connections.size >= limits.connections) return
         const { source, target, deletionVersion } = m
         if (source === target || !room.components.has(source) || !room.components.has(target)) return
         const pair = source + ":" + target

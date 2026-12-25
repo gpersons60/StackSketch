@@ -8,7 +8,7 @@ import type { Request } from "../src/protocol.ts"
 
 async function setup(t: import("node:test").TestContext, lease = 15000) {
   const server = createServer()
-  const wss = attach(server, lease)
+  const wss = attach(server, {lease})
   t.after(() => {
     for (const c of wss.clients) c.terminate()
     wss.close()
