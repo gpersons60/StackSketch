@@ -36,6 +36,20 @@ Open http://127.0.0.1:5173 in your browser. Copy the room link into another tab.
 - With the corresponding Playwright engines installed, run `ENGINE=firefox npm run browser` and `ENGINE=webkit npm run browser`. Check Safari separately for long-label contrast and window switching.
 - Drag different components simultaneously in two windows. Close one mid-drag and drop the other. Reload to verify that only the finished move was saved. A separate room should see neither edit.
 
+## Connection recovery — Milestone 5 complete
+
+The header shows **Connecting…** during initial room entry, the participant count after synchronisation, and **Reconnecting…** during recovery. The last confirmed diagram stays visible but editing is disabled until a fresh room snapshot arrives. Opening a socket alone does not enable edits or reset retries.
+
+Each session owns one socket attempt and at most one retry timer. A 10-second client deadline covers the handshake and wait for the first snapshot. The server still allows five seconds for a join request after connection. A join timeout uses retryable close code 1013. Permanent protocol, data and policy rejections (1002, 1003, 1007–1010) show **Connection rejected** and stop retries. Resolve the cause and reload to try again. Closing the session also stops retries.
+
+After a temporary failure the retry base doubles from 1 to 2, 4, 8, 16 and then 30 seconds. Equal jitter samples between half and all of the capped base. This spreads clients across the retry window while avoiding near-zero delays during sustained outages. The first wait is 0.5–1 second and subsequent waits at the cap are 15–30 seconds. Only a room snapshot resets this sequence. Browser scheduling can delay timers further.
+
+On disconnect the client discards queued previews, drag ownership, selections, connection creation and deletion prompts. It ignores obsolete socket callbacks and sends no queued edits on rejoin. The new snapshot replaces the graph, including committed positions, current drags, connections, labels and revisions.
+
+Label drafts remain read-only in the current tab while disconnected. After rejoining, deleted items lose their drafts. A pending save that matches the snapshot is treated as accepted. Other drafts remain editable. A revision change raises the existing conflict warning and requires Enter to replace the accepted value. Reloading loses local drafts.
+
+The server retains its 15-second heartbeat and drag lease. Silent network failures can take time to detect, and an interrupted operation may already have reached the server. There is no offline editing or durable storage. A server restart or room expiry starts a fresh diagram.
+
 ## WebSocket benchmarks
 
 - `npm run bench:server` runs the original raw WebSocket workload. It bypasses the client throttle.

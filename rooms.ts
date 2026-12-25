@@ -66,7 +66,7 @@ export function attach(server: Server, lease = 15000) {
     let room: Room | undefined,
       key = ""
     const id = crypto.randomUUID()
-    const timeout = setTimeout(() => socket.close(1008), 5000)
+    const timeout = setTimeout(() => socket.close(1013, "Join timed out"), 5000)
     socket.on("pong", () => waiting.delete(socket))
     socket.on("error", () => socket.terminate())
     socket.on("message", (raw, binary) => {

@@ -349,3 +349,29 @@ test("crossing labels avoid each other and skip obstructed alternatives", () => 
   assert.deepEqual(routes.get("1")!.label, { x: 613, y: 344 })
   assert.deepEqual(routes.get("2")!.label, { x: 226 + 774 * 0.65, y: 344 })
 })
+
+test("returning participant recovers peer changes after an interrupted drag", { timeout: 5000 }, async (t) => {
+  const join = await setup(t)
+  const actor = await join("rejoin")
+  const peer = await join("rejoin")
+  const node = actor.snapshot.components[0].id
+  actor.send({ type: "drag.start", node })
+  const { active } = await peer.next()
+  actor.send({ type: "drag.preview", node, id: active.id, position: { x: 200, y: 40 } })
+  assert.equal((await peer.next()).type, "drag.preview")
+  actor.ws.terminate()
+  assert.equal((await peer.next()).type, "drag.cancelled")
+  peer.send({ type: "component.create", kind: "Database", position: { x: 400, y: 0 } })
+  const target = (await peer.next()).component.id
+  peer.send({ type: "component.rename", node, label: "API", expectedRevision: 0 })
+  assert.equal((await peer.next()).labelRevision, 1)
+  peer.send({ type: "connection.create", source: node, target, deletionVersion: 0 })
+  const edge = (await peer.next()).connection
+  peer.send({ type: "connection.rename", id: edge.id, label: "SQL", expectedRevision: 0 })
+  assert.equal((await peer.next()).labelRevision, 1)
+  const { snapshot } = await join("rejoin")
+  assert.notEqual(snapshot.self, actor.snapshot.self)
+  assert.deepEqual(snapshot.components[0], { ...actor.snapshot.components[0], label: "API", labelRevision: 1 })
+  assert.equal(snapshot.components[1].id, target)
+  assert.deepEqual(snapshot.connections, [{ ...edge, label: "SQL", labelRevision: 1 }])
+})

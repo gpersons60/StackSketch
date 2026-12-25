@@ -167,6 +167,9 @@ function ComponentBox({ data }: { data: Component }) {
   const { id, kind, position, active } = data
   const flow = useReactFlow()
   const offset = useRef<{ x: number; y: number; id: number } | null>(null)
+  useLayoutEffect(() => {
+    if (session.pending?.node !== id) offset.current = null
+  })
   function start(e: PointerEvent<HTMLDivElement>) {
     if (session.connecting || session.confirming || e.button || offset.current || !session.start(id)) return
     e.currentTarget.setPointerCapture(e.pointerId)
@@ -266,7 +269,7 @@ function ConnectionPath(props: EdgeProps) {
   )
 }
 function selectItem(id?: string) {
-  if (id && (session.connecting || session.confirming)) return
+  if (id && (!session.online || session.connecting || session.confirming)) return
   session.selected = id
   session.confirming = false
   render()
@@ -282,7 +285,7 @@ window.addEventListener("keydown", (e) => {
     return
   }
   if (e.target instanceof Element && e.target.closest("input,textarea,[contenteditable]")) return
-  if (session.selected && !session.connecting && (e.key === "Delete" || e.key === "Backspace")) {
+  if (session.online && session.selected && !session.connecting && (e.key === "Delete" || e.key === "Backspace")) {
     e.preventDefault()
     session.confirming = true
     render()
@@ -398,6 +401,13 @@ const nodeTypes = { component: ComponentBox }
 function App() {
   const [copied, copy] = useState(false)
   const s = session
+  const status = s.online
+    ? s.people.length + " online"
+    : s.status === "rejected"
+      ? "Connection rejected"
+      : s.status === "reconnecting"
+        ? "Reconnecting…"
+        : "Connecting…"
   const selected = s.selected && (s.connections.get(s.selected) ?? s.components.get(s.selected))
   const positions = new Map(
     [...s.components.values()].map((c) => [c.id, s.pending?.node === c.id ? s.pending.position : (c.active?.position ?? c.position)]),
@@ -439,7 +449,9 @@ function App() {
         </b>
         <span className="room">Room / {room}</span>
         <div className="right">
-          <span className={s.online ? "on" : ""}>{s.online ? s.people.length + " online" : "Connecting…"}</span>
+          <span role="status" className={s.online ? "on" : ""}>
+            {status}
+          </span>
           <button
             onClick={async () => {
               try {

@@ -6,9 +6,22 @@ const browser = await { chromium, firefox, webkit }[engine].launch(
 )
 try {
   const room = crypto.randomUUID()
-  async function open(id) {
+  async function open(id, simulateOutage = false) {
     const context = await browser.newContext()
     const page = await context.newPage()
+    if (simulateOutage)
+      await page.addInitScript(() => {
+        window.WebSocket = class extends WebSocket {
+          constructor(...args) {
+            super(...args)
+            if (new URL(this.url).pathname !== "/socket") return
+            window.roomSocket = this
+            this.addEventListener("open", () => {
+              if (window.offline) this.close(4001)
+            })
+          }
+        }
+      })
     page.setDefaultTimeout(5000)
     page.on("pageerror", console.error)
     await page.goto((process.env.STACKSKETCH_URL || "http://127.0.0.1:5173") + "/#" + id)
@@ -280,7 +293,37 @@ try {
   assert.equal(await graph.locator(".connect-form").count(), 0)
   await line(watcher).waitFor({ state: "detached" })
   await line(graph).waitFor({ state: "detached" })
-  console.log("Workspace and connection checks passed")
+  const returning = await open(room + "recovery", true)
+  const online = await open(room + "recovery")
+  await returning.getByText("2 online").waitFor()
+  await returning.getByTitle("Server", { exact: true }).dblclick()
+  await editor(returning).fill("My draft")
+  await returning.evaluate(() => {
+    window.offline = true
+    window.roomSocket.close(4001)
+  })
+  await returning.getByText("Reconnecting…").waitFor()
+  await online.getByText("1 online").waitFor()
+  assert.ok(await button(returning, "+ Database").isDisabled())
+  assert.equal(await editor(returning).isEditable(), false)
+  await online.getByTitle("Server", { exact: true }).dblclick()
+  await editor(online).fill("Remote")
+  await editor(online).press("Enter")
+  await online.getByTitle("Remote", { exact: true }).waitFor()
+  await button(online, "+ Database").click()
+  await editor(online).press("Escape")
+  await returning.evaluate(() => {
+    window.offline = false
+  })
+  await returning.getByText("2 online").waitFor({ timeout: 10000 })
+  await returning.getByTitle("Database", { exact: true }).waitFor()
+  await returning.getByRole("alert").filter({ hasText: "Remote" }).waitFor()
+  assert.equal(await editor(returning).inputValue(), "My draft")
+  await editor(returning).press("Escape")
+  await returning.getByTitle("Remote", { exact: true }).waitFor()
+  await button(returning, "+ Queue").click()
+  await online.getByTitle("Queue", { exact: true }).waitFor()
+  console.log("Workspace, connection and recovery checks passed")
 } finally {
   await browser.close()
 }

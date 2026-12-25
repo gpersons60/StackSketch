@@ -1,13 +1,26 @@
 import { PreviewThrottle, defaultPreviewMs } from "./preview.ts"
 import { normalizeLabel } from "./protocol.ts"
 import type { Point, Request, Update, Member, Component, Link } from "./protocol.ts"
+
+export function retryDelay(failures: number, random = Math.random()) {
+  const base = Math.min(30000, 1000 * 2 ** failures)
+  return Math.round(base * (0.5 + random * 0.5))
+}
+
+const permanentCodes = new Set([1002, 1003, 1007, 1008, 1009, 1010])
+
 export class Session {
   socket?: WebSocket
   private reconnect?: ReturnType<typeof setTimeout>
   private previews?: PreviewThrottle
   people: Member[] = []
   self = ""
-  online = false
+  private failures = 0
+  private entryTimeout?: ReturnType<typeof setTimeout>
+  status: "connecting" | "online" | "reconnecting" | "rejected" | "disposed" = "connecting"
+  get online() {
+    return this.status === "online"
+  }
   deletionVersion = 0
   connections = new Map<string, Link>()
   selected?: string
@@ -32,34 +45,64 @@ export class Session {
     this.previews = undefined
     this.pending = undefined
   }
-  dispose() {
-    clearTimeout(this.reconnect)
-    clearTimeout(this.deletionNotice)
-    this.deletionNotice = undefined
-    this.resetDrag()
-    this.online = false
+  private releaseSocket() {
+    clearTimeout(this.entryTimeout)
+    this.entryTimeout = undefined
     const socket = this.socket
     this.socket = undefined
     if (socket) {
       socket.onopen = socket.onmessage = socket.onclose = null
       socket.close()
     }
+    this.resetDrag()
+    this.people = []
+    this.self = ""
+    this.connecting = undefined
+    this.confirming = false
+    this.selected = undefined
+    this.reveal = undefined
+    for (const c of this.components.values()) c.active = undefined
+  }
+  dispose() {
+    this.status = "disposed"
+    clearTimeout(this.reconnect)
+    this.reconnect = undefined
+    clearTimeout(this.deletionNotice)
+    this.deletionNotice = undefined
+    this.releaseSocket()
+  }
+  private failed(socket: WebSocket, code?: number) {
+    if (socket !== this.socket) return
+    this.releaseSocket()
+    if (code !== undefined && permanentCodes.has(code)) this.status = "rejected"
+    else {
+      this.status = "reconnecting"
+      const delay = retryDelay(this.failures++)
+      this.reconnect = setTimeout(() => {
+        this.reconnect = undefined
+        this.connect()
+      }, delay)
+    }
+    this.render()
   }
   connect() {
-    this.dispose()
+    if (this.socket || this.reconnect !== undefined || this.status === "disposed" || this.status === "rejected") return
     const socket = (this.socket = new WebSocket(location.origin.replace(/^http/, "ws") + "/socket"))
-    socket.onopen = () => this.send({ type: "room.join", room: this.room, name: this.name })
-    socket.onmessage = (e) => this.receive(JSON.parse(e.data))
-    socket.onclose = () => {
-      this.online = false
-      this.people = []
-      this.resetDrag()
-      for (const c of this.components.values()) c.active = undefined
-      this.render()
-      this.reconnect = setTimeout(() => this.connect(), 1000)
+    this.entryTimeout = setTimeout(() => {
+      if (!this.online) this.failed(socket)
+    }, 10000)
+    socket.onopen = () => {
+      if (socket === this.socket) this.send({ type: "room.join", room: this.room, name: this.name })
     }
+    socket.onmessage = (e) => {
+      if (socket !== this.socket) return
+      const update: Update = JSON.parse(e.data)
+      if (this.online || update.type === "room.snapshot") this.receive(update)
+    }
+    socket.onclose = (e) => this.failed(socket, e.code)
   }
   send(event: Request) {
+    if (!this.online && event.type !== "room.join") return
     if (this.socket?.readyState === WebSocket.OPEN) this.socket.send(JSON.stringify(event))
   }
   removeLink(id: string) {
@@ -83,7 +126,10 @@ export class Session {
     switch (m.type) {
       case "room.snapshot":
         this.resetDrag()
-        this.online = true
+        clearTimeout(this.entryTimeout)
+        this.entryTimeout = undefined
+        this.failures = 0
+        this.status = "online"
         this.self = m.self
         this.people = m.people
         this.deletionVersion = m.deletionVersion
